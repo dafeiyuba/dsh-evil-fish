@@ -2,10 +2,14 @@ import { randomUUID,createHash } from 'node:crypto'
 import { NativeStore } from './store.mjs'
 import { NativeOutbox } from './outbox.mjs'
 import { NativeMemoryRuntime } from './memory-runtime.mjs'
+import {nativeMemorySourceReadPolicy} from './memory-provenance.mjs'
+import {historyStart,inHistoryWindow} from './history-window.mjs'
 import { NativeQQTransport } from './qq-transport.mjs'
+import { NativeQQOfficialLogin, NativeQQOfficialTransport, officialQQAlias, officialQQId, QQ_OFFICIAL_TEXT_BYTES } from './qq-official.mjs'
 import { NativeQQMedia } from './qq-media.mjs'
 import {NativeQQModeration,matchQQMembers} from './qq-moderation.mjs'
 import {NativeQQParticipation} from './qq-participation.mjs'
+import {parseQQPublicationCommand,qqPublicationMatches} from './qq-publication.mjs'
 import {shareDeliveryCapability} from './sharing.mjs'
 import { isPlainObject,validateJson,stringifyJson } from './contracts.mjs'
 import { redactText } from './memory-rules.mjs'
@@ -13,6 +17,9 @@ import { shanghaiTime } from '../policy.mjs'
 import { configuredProactiveQQContact,dmAllowed,groupAllowed,sanitizeNickname,wrapUserMessage,RESTRICTED_PREFIX } from './protocol/chat.js'
 import { parseMessage,parseCqString,segmentText } from './protocol/cq.js'
 import {isManagedExpressionAsset} from './expression-visual.mjs'
+import {pendingTopicReference} from './continuity.mjs'
+import {nativeStanceContinuity} from './stance-continuity.mjs'
+import {recordNativeReplyFeedback} from './reply-feedback.mjs'
 
 const hash=value=>createHash('sha256').update(value).digest('hex')
 const fields=(value,keys)=>{if(!isPlainObject(value)||Object.keys(value).some(key=>!keys.includes(key)))throw new Error('原生QQ参数包含未知字段')}
@@ -25,6 +32,44 @@ const sidOf=value=>value?.agent?.session?.header?.id??value?.agent?.session?.id?
 const SELECT='SELECT actions.*,CAST(body AS BLOB) AS raw_body FROM actions'
 const rowOf=row=>row?{...row,body:Buffer.from(row.raw_body).toString('utf8'),target:JSON.parse(row.target_json),metadata:JSON.parse(row.metadata_json)}:null
 const textOf=content=>typeof content==='string'?content:Array.isArray(content)?content.filter(block=>block?.type==='text'&&typeof block.text==='string').map(block=>block.text).join('\n'):''
+function qqModelReply(value){
+  // Providers occasionally put reasoning inside a public text block.
+  const markers=/<\s*(\/?)\s*(?:think|thinking|analysis|reasoning|scratchpad)(?:\s+[^<>]*)?\s*>/gi
+  let visible='',offset=0,depth=0
+  for(const match of value.matchAll(markers)){
+    if(!match[1]){
+      if(!depth)visible+=value.slice(offset,match.index)
+      depth++
+    }else if(depth)depth--
+    else visible='' // A closing-only marker ends reasoning that started outside this block.
+    offset=match.index+match[0].length
+  }
+  if(!depth)visible+=value.slice(offset)
+  const reply=visible.trim()
+  const sections=reply.normalize('NFKC').split('\n').map(line=>line.trim().replace(/^(?:[#>*_]+\s*|\d+[.、]\s*)+/u,''))
+  const drafting=sections.some(line=>/^(?:回复方向|回应思路|草稿|拟稿|我的回复应该|可以抓的槽点)(?:\s*[:：]|$)/u.test(line))
+  const analysis=sections.some(line=>/^(?:我(?:还)?需要(?:先)?(?:判断|分析|确认)|(?:先)?判断这条消息|(?:之前|前面)的?对话(?:脉络|背景))/u.test(line))
+  const planning=sections.some(line=>/^(?:最终回复(?:就用|就按|采用|可以|应该)|回复就用这(?:个|版))/u.test(line))
+  // Require separate signs of a drafting process for unmarked text. An
+  // ordinary answer or user-requested draft can legitimately use those words.
+  return drafting&&(analysis||planning)||analysis&&planning?'':reply
+}
+function forwardedQQContext(messages){
+  const records=[]
+  for(const item of Array.isArray(messages)?messages.slice(0,12):[]){
+    if(!isPlainObject(item))continue
+    const sender=item.sender??{},body=redactText(segmentText(item.message??item.content,item.raw_message??'').slice(0,800).toWellFormed())
+    if(!body.trim())continue
+    const name=sanitizeNickname(typeof sender.nickname==='string'?sender.nickname:typeof item.nickname==='string'?item.nickname:'')
+    const ids=[sender.user_id,item.user_id,item.uin].filter(value=>value!==undefined&&value!==null)
+    let claimedUID=''
+    try{const distinct=new Set(ids.map(value=>uid(value)));if(distinct.size===1)[claimedUID]=distinct}catch{}
+    const row={displayed_author:name||'作者未核验',...(claimedUID?{displayed_uid:claimedUID}:{}),text:body}
+    if(JSON.stringify([...records,row]).length>4000)break
+    records.push(row)
+  }
+  return records.length?'【QQ 转发记录】来源为转发卡片，各条正文属于各自标注的作者。显示身份尚未核验，也不能把转发正文算成当前发言者的原话。\n'+JSON.stringify(records).replace(/</g,'\\u003c').replace(/>/g,'\\u003e')+'\n':''
+}
 function modelErrorMetadata(reason){
   const error=isPlainObject(reason?.error)?reason.error:{},rawCode=typeof error.code==='string'?error.code:'UNKNOWN',redactedCode=redactText(rawCode.slice(0,64000).toWellFormed()),code=/^[A-Za-z0-9_.:-]{1,80}$/.test(redactedCode)?redactedCode:'UNKNOWN'
   const rawMessage=typeof error.message==='string'?error.message:'QQ本轮执行失败，未取得正常模型回复',message=redactText(rawMessage.slice(0,64000).toWellFormed()).replace(/[\0\r\n\t]+/g,' ').slice(0,600).toWellFormed()
@@ -33,18 +78,64 @@ function modelErrorMetadata(reason){
 const okFrame=frame=>frame?.status==='ok'&&(frame.retcode===undefined||frame.retcode===0)
 const failedFrame=frame=>frame?.status==='failed'&&typeof frame.retcode==='number'&&frame.retcode!==0
 const proactiveContactDenied=message=>Object.assign(new Error(message),{native_action_outcome:'blocked',code:'qq_proactive_contact_denied'})
-export function splitQQText(value,max_chars=1500){
+const QQ_CONTINUATION_WAIT_MS=3500
+const QQ_FAREWELL_WINDOW_MS=120000
+
+function qqRhythmCue(value){
+  // Match the whole message. A farewell plus a question still needs an answer.
+  if(typeof value!=='string')return ''
+  const text=value.trim().replace(/[。.！!，,…\s]+$/u,'')
+  if(/^(?:等下|等一下|等等|稍等|等我一下|我跟你说|还有)$/u.test(text))return 'wait'
+  if(/^(?:晚安|晚安啦|晚安呀|我先睡了|先睡了)$/u.test(text))return 'goodnight'
+  if(/^(?:拜拜|拜拜啦|再见|下次聊|回头聊|明天见)$/u.test(text))return 'goodbye'
+  return ''
+}
+const ONEBOT_TEXT_CHARS=1500
+const textLength=value=>value.length
+function qqTextBoundary(value,limit,measure){
+  let size=0,offset=0
+  for(const character of value){
+    size+=measure(character)
+    if(size>limit)break
+    offset+=character.length
+  }
+  return offset
+}
+export function splitQQText(value,max_chars=ONEBOT_TEXT_CHARS,measure=textLength){
   if(typeof value!=='string'||!Number.isSafeInteger(max_chars)||max_chars<2||max_chars>10000)throw new Error('QQ分段预算无效')
   const parts=[];let remaining=value
-  while(remaining.length>max_chars){let end=max_chars;if(/[\uD800-\uDBFF]/.test(remaining[end-1])&&/[\uDC00-\uDFFF]/.test(remaining[end]))end--;const head=remaining.slice(0,end),boundary=Math.max(...['。','！','？','!','?','\n','；'].map(mark=>head.lastIndexOf(mark)));if(boundary>=Math.floor(max_chars*0.6))end=boundary+1;parts.push(remaining.slice(0,end));remaining=remaining.slice(end)}
+  while(measure(remaining)>max_chars){let end=qqTextBoundary(remaining,max_chars,measure);if(!end)throw new Error('QQ分段预算不足');const head=remaining.slice(0,end),boundary=Math.max(...['。','！','？','!','?','\n','；'].map(mark=>head.lastIndexOf(mark)));if(boundary>=Math.floor(end*0.6))end=boundary+1;parts.push(remaining.slice(0,end));remaining=remaining.slice(end)}
   if(remaining)parts.push(remaining);return parts
+}
+
+const qqSentences=new Intl.Segmenter('zh',{granularity:'sentence'})
+const replyClosers=new Map([['“','”'],['‘','’'],['「','」'],['『','』'],['（','）'],['(',')'],['"','"']])
+function splitQQFinalReply(value){
+  if(value.length>320||/[`\[\]<>]|https?:\/\/|\bwww\.|(?:^|\n)[^\S\n]*(?:\d+[.、)]|[-*+#|])|[\w.+-]+@[\w.-]+/iu.test(value))return [value]
+  const parts=[],unclosed=[]
+  let pending=''
+  for(const {segment} of qqSentences.segment(value)){
+    pending+=segment
+    for(const mark of segment.match(/[“”‘’「」『』（）()"]/gu)??[]){
+      if(unclosed.at(-1)===mark)unclosed.pop()
+      else if(replyClosers.has(mark))unclosed.push(replyClosers.get(mark))
+    }
+    if(unclosed.length)continue
+    if(/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(pending))parts.push(pending)
+    else if(parts.length)parts[parts.length-1]+=pending
+    else continue
+    pending=''
+  }
+  if(unclosed.length||parts.length<2)return [value]
+  if(pending)parts[parts.length-1]+=pending
+  return parts.length<=3?parts:[parts[0],parts[1],parts.slice(2).join('')]
 }
 
 /** One native QQ channel. Session creation/resume/prompting are host ports; all
  * durable bindings, delivery intents, quotas and history use NativeStore. */
 export class NativeQQ {
   constructor(options={}){
-    fields(options,['store','session_controller','memory_runtime','assets','credentials','connection_factory','now','document_id','activity_document_id','call_timeout_ms','download','transcriber','card_renderer','command_handler','logger','before_send','money_budget','local_moderation_source'])
+    fields(options,['store','session_controller','memory_runtime','assets','credentials','connection_factory','now','document_id','activity_document_id','call_timeout_ms','download','transcriber','card_renderer','command_handler','logger','before_send','money_budget','local_moderation_source','verify_self_action_text'])
     if(!(options.store instanceof NativeStore))throw new Error('NativeQQ必须显式使用NativeStore')
     if(!(options.memory_runtime instanceof NativeMemoryRuntime)||options.memory_runtime.store!==options.store)throw new Error('QQ必须使用同库原生记忆宿主入口')
     if(!options.session_controller||['create','resume','prompt'].some(key=>typeof options.session_controller[key]!=='function'))throw new Error('QQ需要显式session_controller create/resume/prompt')
@@ -54,12 +145,66 @@ export class NativeQQ {
     this.document_id=options.document_id??'qq';this.activity_document_id=options.activity_document_id??'activity';this.credentials=options.credentials;this.connection_factory=options.connection_factory??(config=>new NativeQQTransport(config))
     this.call_timeout_ms=options.call_timeout_ms??30000;this.logger=options.logger;this.command_handler=options.command_handler;this.before_send=options.before_send;if(options.local_moderation_source!==undefined&&typeof options.local_moderation_source!=='function')throw new Error('local_moderation_source必须为可信宿主函数');this.local_moderation_source=options.local_moderation_source
     this.money=options.money_budget;if(this.money&&this.money.store!==this.store)throw new Error('费用预算必须同库');
+    if(options.verify_self_action_text!==undefined&&typeof options.verify_self_action_text!=='function')throw new Error('自述核验需要可信本机回调')
+    this.verify_self_action_text=options.verify_self_action_text
     this.media=new NativeQQMedia({store:this.store,assets:options.assets,download:options.download,transcriber:options.transcriber,card_renderer:options.card_renderer})
-    this.outbox=new NativeOutbox({store:this.store,now:this.now});this.moderation=new NativeQQModeration(this);this.participation=new NativeQQParticipation(this);this.connection=null;this.self_uid='';this.last_error='';this.started=false;this.ready_sessions=new Set();this.creating=new Map();this.chains=new Map();this.dispatching=new Map();this.turns=new Map();this.pending_sends=new Map();this.send_chains=new Map();this.event_chains=new Map();this.timers=new Set();this.account_mismatch=false
+    this.outbox=new NativeOutbox({store:this.store,now:this.now});this.moderation=new NativeQQModeration(this);this.participation=new NativeQQParticipation(this);this.connection=null;this.self_uid='';this.last_error='';this.started=false;this.ready_sessions=new Set();this.creating=new Map();this.chains=new Map();this.dispatching=new Map();this.turns=new Map();this.pending_sends=new Map();this.send_chains=new Map();this.event_chains=new Map();this.timers=new Set();this.inbound_waits=new Map();this.account_mismatch=false
+    this.officialLogin=new NativeQQOfficialLogin({now:this.now,save:credential=>this._saveOfficialLogin(credential)})
   }
   _now(){const value=this.now();if(!Number.isSafeInteger(value)||value<0)throw new Error('QQ时钟无效');return value}
   settings(){const doc=this.store.getDocument(this.document_id);if(!doc||doc.type!=='platform_settings'||doc.value.platform!=='qq')throw new Error('原生QQ设置尚未配置');return doc.value}
-  _policy(){const cfg=this.settings().qq??{},access=cfg.access??{};return {dmPolicy:access.dm_policy??'disabled',groupPolicy:access.group_policy??'disabled',allowFrom:access.allowed_private_uids??[],groupAllowFrom:access.allowed_group_uids??[],adminUsers:access.admin_uids??[],allowAllUsers:access.allow_all_users===true,requireMention:access.require_mention!==false}}
+  provider(){return this.settings().qq?.transport?.provider??'onebot'}
+  replyTextBudget(){
+    return this.provider()==='official'
+      ?{limit:QQ_OFFICIAL_TEXT_BYTES,measure:Buffer.byteLength,label:QQ_OFFICIAL_TEXT_BYTES+' 个 UTF-8 字节（纯汉字约 '+Math.floor(QQ_OFFICIAL_TEXT_BYTES/3)+' 字）'}
+      :{limit:ONEBOT_TEXT_CHARS,measure:textLength,label:ONEBOT_TEXT_CHARS+' 个字符'}
+  }
+  fitReplyText(value){
+    const {limit,measure}=this.replyTextBudget()
+    if(measure(value)<=limit)return value
+    const suffix='…',end=qqTextBoundary(value,limit-measure(suffix),measure)
+    const head=value.slice(0,end).trimEnd()
+    const sentence=Math.max(...['。','！','？','!','?','\n','；'].map(mark=>head.lastIndexOf(mark)))
+    return (sentence>=Math.floor(head.length*0.7)?head.slice(0,sentence+1).trimEnd():head)+suffix
+  }
+  _updateSettings(update){
+    const doc=this.store.getDocument(this.document_id)
+    this.store.putDocument({id:doc.id,type:doc.type,expected_revision:doc.revision,value:update(doc.value)})
+  }
+  _saveOfficialLogin({appId,appSecret,userOpenid}){
+    if(typeof this.credentials?.save!=='function')throw new Error('本机登录凭据保存入口不可用')
+    const credential_ref='qq-official:'+randomUUID(),owner_uid=userOpenid?officialQQAlias(appId,'user',userOpenid):''
+    this.credentials.save(credential_ref,{app_secret:appSecret})
+    this.store.transaction(()=>{
+      const owners=new Set(this.store.listPlatformIdentities({role:'owner',limit:1000}).map(row=>row.entity_id))
+      const prior=this.settings().qq?.official?.owner_uid
+      if(prior&&prior!==owner_uid){
+        const old=this.store.getPlatformIdentity('qq',prior)
+        if(old?.role==='owner'&&old.metadata.official_qr_owner===true)
+          this.store.upsertPlatformIdentity({namespace:'qq',platform_uid:prior,role:'person',metadata:{...old.metadata,official_qr_owner:false}})
+      }
+      if(owner_uid){
+        const known=this.store.getPlatformIdentity('qq',owner_uid)
+        const entity_id=owners.size===1?[...owners][0]:known?.entity_id
+        this.store.upsertPlatformIdentity({namespace:'qq',platform_uid:owner_uid,role:'owner',...(entity_id?{entity_id}:{}),metadata:{...known?.metadata,official_qr_owner:true}})
+      }
+      this._updateSettings(value=>({...value,enabled:true,qq:{...value.qq,official:{app_id:appId,credential_ref,...(owner_uid?{owner_uid}:{})},transport:{...value.qq?.transport,provider:'official'}}}))
+    })
+  }
+  _currentChat(conversation_id){
+    const {kind,id}=chatOf(conversation_id)
+    if(this.provider()!=='official')return !officialQQId(id)
+    return this.connectionProvider==='official'&&this.connection?.appId===this.settings().qq?.official?.app_id&&this.connection?.read(id)?.kind===(kind==='private'?'user':'group')
+  }
+  ownerUid(){
+    if(this.provider()==='official')return this.settings().qq?.official?.owner_uid??''
+    const config=this.store.getDocument(this.activity_document_id)?.value.qq,legacy=this.settings().qq?.access?.admin_uids??[]
+    if(Object.hasOwn(config??{},'owner_conversation'))return /^private:([1-9]\d{0,19})$/.exec(config.owner_conversation)?.[1]??''
+    return legacy.length===1?legacy[0]:''
+  }
+  _policy(){const cfg=this.settings().qq??{},access=cfg.access??{},owner=this.ownerUid();return {dmPolicy:access.dm_policy??'disabled',groupPolicy:access.group_policy??'disabled',allowFrom:[...(access.allowed_private_uids??[]),...(owner?[owner]:[])],groupAllowFrom:access.allowed_group_uids??[],adminUsers:owner?[owner]:[],allowAllUsers:access.allow_all_users===true,requireMention:access.require_mention!==false}}
+  moderationGroups(){const policy=this._policy();return policy.groupPolicy==='allowlist'?policy.groupAllowFrom:[]}
+  allowsModerationGroup(conversation_id){return this.provider()==='onebot'&&/^group:[1-9]\d{0,19}$/.test(conversation_id??'')&&groupAllowed(conversation_id.slice(6),this._policy())}
   _event(name,{conversation_id='',actor_uid='',text:body='',status='recorded',metadata={},source_at=this._now(),visibility='owner'}={}){
     return this.store.appendJournalEvent({event_key:'qq:'+name+':'+randomUUID(),event_type:name==='incoming'?'interaction':'log',platform:'qq',conversation_id,actor_uid,direction:'internal',status,visibility,text:redactText(body),source_at,source_type:'native_qq',metadata:{event_name:'qq.'+name,...metadata}})
   }
@@ -71,31 +216,83 @@ export class NativeQQ {
     for(const row of this.store.db.prepare(SELECT+" WHERE kind='qq.session' AND status IN ('queued','running')").all().map(rowOf)){
       if((await this.sessions.status?.({session_id:row.target.session_id}))?.busy!==true)this._updateJob(row.id,'unknown',{last_error:'原自主会话未被宿主确认仍在运行，不自动重放'})
     }
-    const transport=doc.qq?.transport??{},mode=transport.mode??'reverse'
+    const transport=doc.qq?.transport??{},mode=transport.mode??'reverse',provider=transport.provider??'onebot'
+    let connection
+    const log=(level,message)=>{if(this.connection===connection&&['warn','error'].includes(level))this._log(message)}
+    if(provider==='official'){
+      const official=doc.qq?.official,secret=official&&this.credentials?await this.credentials(official.credential_ref):null
+      if(!secret?.app_secret)throw new Error('请先扫码绑定官方QQ机器人')
+      connection=new NativeQQOfficialTransport({store:this.store,app_id:official.app_id,app_secret:secret.app_secret,now:this.now,log})
+    }else{
     if(mode==='forward'){const url=new URL(transport.url);if(!['ws:','wss:'].includes(url.protocol)||url.username||url.password||[...url.searchParams.keys()].some(key=>/token|secret|password|auth|key/i.test(key)))throw new Error('QQ连接地址必须为无凭据的WS/WSS资源')}
     const ref=transport.credential_ref??doc.credential_ref,secret=ref&&this.credentials?await this.credentials(ref):{}
     const token=secret?.access_token??'';if(typeof token!=='string')throw new Error('QQ私密资源必须返回access_token文本')
     if(mode==='reverse'&&!token)throw new Error('QQ反向连接必须绑定非空访问凭据')
-    this.connection=this.connection_factory({mode,url:transport.url,host:transport.host??'127.0.0.1',port:transport.port??8643,accessToken:token,
-      callTimeoutMs:this.call_timeout_ms,reconnectMaxAttempts:transport.reconnect_max_attempts??100,log:(level,message)=>{const safe=token?String(message).split(token).join('[已隐藏]'):message;if(['warn','error'].includes(level))this._log(safe)}})
-    this.connection.onMessage=frame=>this.receive(frame)
-    this.connection.onMeta=async frame=>{if(frame.self_id)await this._learnSelf(frame.self_id)}
-    this.connection.onStatus=connected=>{if(connected)void this._connected().catch(error=>this._log(error.message));else this._event('disconnected')}
+    connection=this.connection_factory({mode,url:transport.url,host:transport.host??'127.0.0.1',port:transport.port??8643,accessToken:token,
+      callTimeoutMs:this.call_timeout_ms,reconnectMaxAttempts:transport.reconnect_max_attempts??100,log:(level,message)=>log(level,token?String(message).split(token).join('[已隐藏]'):message)})
+    }
+    this.connection=connection
+    this.connectionProvider=provider
+    this.last_error=''
+    const current=()=>this.connection===connection&&this.provider()===provider&&(provider==='onebot'||connection.appId===this.settings().qq?.official?.app_id)
+    connection.onMessage=frame=>current()?this.receive(frame):{accepted:false,reason:'connection_changed'}
+    connection.onMeta=async frame=>{if(current()&&frame.self_id)await this._learnSelf(frame.self_id)}
+    connection.onStatus=connected=>{if(current()){if(connected)void this._connected().catch(error=>this._log(error.message));else this._event('disconnected')}}
     this.started=true
     try{await this.connection.start();if(this.connection.connected)await this._connected()}catch(error){this.started=false;this._log(error.message);throw error}
     return this.status()
   }
-  async stop(){for(const timer of this.timers){clearTimeout(timer);clearInterval(timer)}this.timers.clear();this.started=false;await this.connection?.stop?.();this.connection=null;await Promise.allSettled([...this.ready_sessions].map(session_id=>this.sessions.flush?.({session_id})));return this.status()}
-  async login(input={}){fields(input,['operation','login_id']);const operation=input.operation??'start';if(!['start','poll','cancel'].includes(operation))throw new Error('QQ连接操作无效');if(operation==='start')await this.start();if(operation==='cancel')await this.stop();return {...this.status(),qr_url:null,message:'QQ登录由NapCat管理；此处显示连接与已登录账号状态。'}}
+  async stop(){for(const timer of this.timers){clearTimeout(timer);clearInterval(timer)}this.timers.clear();for(const conversation_id of this.inbound_waits.keys())this._clearInboundWait(conversation_id);this.started=false;const connection=this.connection;this.connection=null;this.connectionProvider=null;this.self_uid='';this.account_mismatch=false;await connection?.stop?.();await Promise.allSettled([...this.ready_sessions].map(session_id=>this.sessions.flush?.({session_id})));return this.status()}
+  async login(input={}){
+    fields(input,['operation','login_id','provider','group_id'])
+    const operation=input.operation??'start',provider=input.provider??this.provider()
+    if(!['onebot','official'].includes(provider))throw new Error('QQ连接类型无效')
+    if(operation==='allow_group'){
+      const id=String(input.group_id??'')
+      if(this.provider()!=='official'||this.connectionProvider!=='official'||!/^972\d{16}$/.test(id)||this.connection.read(id)?.kind!=='group')throw new Error('请先在目标群里@官方机器人')
+      this._updateSettings(value=>({...value,qq:{...value.qq,access:{...value.qq.access,group_policy:'allowlist',allowed_group_uids:[...new Set([...(value.qq.access?.allowed_group_uids??[]),id])]}}}))
+      return {status:'confirmed',configuration_changed:true}
+    }
+    if(!['start','poll','cancel'].includes(operation))throw new Error('QQ连接操作无效')
+    if(provider==='official'){
+      const result=operation==='start'?await this.officialLogin.start():operation==='poll'?await this.officialLogin.poll(input.login_id):this.officialLogin.cancel(input.login_id)
+      return {...result,...(result.status==='confirmed'?{configuration_changed:true}:{})}
+    }
+    if(operation==='cancel'){this.personalLoginId=null;return {status:'cancelled'}}
+    let configuration_changed=false
+    if(operation==='start'){
+      this.officialLogin.cancel()
+      this.personalLoginId=randomUUID()
+      if(this.provider()!=='onebot'||this.settings().enabled!==true){
+        this._updateSettings(value=>({...value,enabled:true,qq:{...value.qq,transport:{...value.qq?.transport,provider:'onebot'}}}))
+        configuration_changed=true
+      }
+    }else if(!input.login_id||input.login_id!==this.personalLoginId)return {status:'expired'}
+    const ready=this.connectionProvider==='onebot'&&this.connection?.connected&&this.self_uid&&!this.account_mismatch
+    if(ready)return {status:'confirmed',account:{uid:this.self_uid,name:'普通QQ账号'}}
+    let login_page
+    try{
+      const url=new URL(this.settings().qq?.transport?.napcat_login_url)
+      if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password&&!url.search&&!url.hash)login_page=url.href
+    }catch{}
+    return {status:'waiting',login_id:this.personalLoginId,configuration_changed,...(login_page?{login_page}:{}),message:login_page?'请在 NapCat 登录页扫码，登录后会自动检查连接。':'请打开你的 NapCat 管理页扫码。可在 QQ 的更多设置中填写管理页地址。'}
+  }
   status(){let cfg;try{cfg=this.settings()}catch{}return {platform:'qq',enabled:!!cfg&&cfg.enabled!==false,connected:this.connection?.connected===true,self_uid:this.self_uid,login_state:this.account_mismatch?'account_mismatch':this.connection?.connected&&this.self_uid?'ready':this.started?'connecting':'disconnected',
-    transport:{mode:cfg?.qq?.transport?.mode??'reverse',url:cfg?.qq?.transport?.url??'',host:cfg?.qq?.transport?.host??'127.0.0.1',port:cfg?.qq?.transport?.port??8643,credential_configured:!!(cfg?.qq?.transport?.credential_ref??cfg?.credential_ref)},last_error:this.last_error,bindings:this._bindings().filter(row=>!row.value.retired).length,qr_provider:'napcat'}}
+    transport:{provider:cfg?.qq?.transport?.provider??'onebot',mode:cfg?.qq?.transport?.mode??'reverse',url:cfg?.qq?.transport?.url??'',host:cfg?.qq?.transport?.host??'127.0.0.1',port:cfg?.qq?.transport?.port??8643,credential_configured:!!(cfg?.qq?.transport?.credential_ref??cfg?.credential_ref)},last_error:this.last_error,bindings:this._bindings().filter(row=>!row.value.retired).length,qr_provider:this.connectionProvider==='official'?'official':'napcat',
+    official_groups:this.connectionProvider==='official'?(this.connection?.groups()??[]).map(row=>({...row,allowed:groupAllowed(row.id,this._policy())})):[]}}
   async _connected(){
-    const login=await this._readCall('get_login_info',{})
+    const connection=this.connection,login=await this._readCall('get_login_info',{})
+    if(connection!==this.connection||this.connectionProvider!==this.provider())return
     if(login.user_id)await this._learnSelf(login.user_id,login.nickname??'')
+    if(this.self_uid&&!this.account_mismatch)this.last_error=''
     this._event('connected',{metadata:{self_uid:this.self_uid}});await this.flush()
   }
   async _learnSelf(value,display_name=''){
     const self=uid(value),doc=this.settings(),configured=doc.account_entity_id?this.store.listPlatformIdentities({entity_id:doc.account_entity_id,namespace:'qq',role:'account'}):[]
+    if(this.connectionProvider==='official'){
+      if(self!==this.connection?.selfId)throw new Error('官方QQ机器人账号不符')
+      this.account_mismatch=false;this.self_uid=self;return
+    }
     if(configured.some(identity=>identity.platform_uid!==self)){this.account_mismatch=true;this.last_error='连接账号与已绑定QQ账号不符';this._event('account_mismatch',{status:'blocked'});return}
     this.account_mismatch=false;this.self_uid=self
     if(doc.account_entity_id)this.store.upsertPlatformIdentity({namespace:'qq',platform_uid:self,entity_id:doc.account_entity_id,role:'account',display_name:sanitizeNickname(String(display_name))})
@@ -119,7 +316,8 @@ export class NativeQQ {
       const speaker=!author_uid?'作者未核验':author_uid===this.self_uid?'大肥鱼（我）':author_uid===frame.actor_uid?'当前发言者先前说的话':'群里另一位发言者'
       const raw=typeof quote.raw_message==='string'?quote.raw_message:typeof quote.message==='string'?quote.message:''
       const content=redactText(segmentText(Array.isArray(quote.message)?quote.message:undefined,raw).slice(0,2000).toWellFormed())
-      return {speaker,...(author_uid?{author_uid}:{}),text:content}
+      const exactScope=quote.message_id!=null&&quote.message_type===frame.message_type&&(frame.message_type==='private'||quote.group_id!=null)
+      return {speaker,...(author_uid?{author_uid}:{}),text:content,...(quote.time!=null?{source_at:Number(quote.time)*1000}:{}),...(exactScope?{verified_reply_id:id}:{})}
     }catch{return null}
   }
   _bindings(){return this.store.db.prepare("SELECT id,revision,value_json FROM documents WHERE type='conversation_binding' AND json_extract(value_json,'$.platform')='qq'").all().map(row=>({id:row.id,revision:row.revision,value:JSON.parse(row.value_json)}))}
@@ -138,13 +336,43 @@ export class NativeQQ {
     const promise=this._ensureSession(conversation_id);this.creating.set(conversation_id,promise)
     try{return await promise}finally{this.creating.delete(conversation_id);if(this._job(lease_id)?.metadata.lease_token===lease_token)this._updateJob(lease_id,'completed',{lease_token:'',lease_until:0})}
   }
+  _needsWindowMigration(binding){
+    return this.sessions.platformWindowEnabled?.('qq')===true&&/^(?:companion-qq-|onebot-(?:group|private)-)/.test(binding?.value.session_id)&&!binding.value.session_id.startsWith('companion-qq-worker-')
+  }
+  _hasPendingSessionJob(session_id){
+    return !!this.store.db.prepare("SELECT 1 FROM actions WHERE platform='qq' AND kind IN ('qq.inbound','qq.turn') AND status IN ('queued','submitted','leased','running') AND json_extract(target_json,'$.session_id')=? LIMIT 1").get(session_id)
+  }
+  async migrateNextWindowBinding(){
+    const next=this._bindings().filter(row=>!row.value.retired&&this._needsWindowMigration(row)&&!this._hasPendingSessionJob(row.value.session_id))
+      .sort((a,b)=>(this.windowMigrationFailures?.get(a.id)??0)-(this.windowMigrationFailures?.get(b.id)??0))[0]
+    if(next)await this.ensureSession(next.value.conversation_id)
+  }
   async _ensureSession(conversation_id){
     const old=this._binding(conversation_id),cfg=this.settings().qq?.conversation??{},workspace_id=old?.value.workspace_id??cfg.workspace_id
     if(!workspace_id)throw new Error('QQ工作区原生资源尚未绑定')
+    const legacy=!!old&&this._needsWindowMigration(old)
+    if(legacy&&!this._hasPendingSessionJob(old.value.session_id)&&(this.windowMigrationFailures?.get(old.id)??0)<=this._now()-60000&&(await this.sessions.status?.({session_id:old.value.session_id}))?.busy!==true){
+      const prior=old.value.session_id,value={...old.value,session_id:'companion-qq-worker-'+randomUUID(),last_registered_at:this._now()}
+      try{
+        await this.sessions.flush?.({session_id:prior})
+        const created=await this.sessions.create({...value,agent_preset_id:cfg.agent_preset_id??'',copy_session_id:prior})
+        if(created?.session_id!==value.session_id)throw new Error('宿主创建了不同的QQ工作会话')
+        this.store.putDocument({id:old.id,type:'conversation_binding',expected_revision:old.revision,value})
+        this.ready_sessions.delete(prior);this.ready_sessions.add(value.session_id)
+        this.windowMigrationFailures?.delete(old.id)
+        try{await this.sessions.dispose?.({session_id:prior});await this.sessions.archive?.(prior)}catch{this._log('旧QQ会话暂未归档，原记录已保留')}
+        return value
+      }catch{
+        this.windowMigrationFailures??=new Map();this.windowMigrationFailures.set(old.id,this._now())
+        await this.sessions.dispose?.({session_id:value.session_id}).catch(()=>{})
+        this._log('QQ会话迁移暂未完成，继续使用原会话')
+      }
+    }
     if(old&&this.ready_sessions.has(old.value.session_id))return old.value
     let binding=old
-    const value={platform:'qq',conversation_id,session_id:old?.value.session_id??'companion-qq-'+randomUUID(),workspace_id,retired:false,last_registered_at:this._now(),...(old?.value.interim_messages!==undefined?{interim_messages:old.value.interim_messages}:{}),...(old?.value.goal!==undefined?{goal:old.value.goal}:{})}
-    if(old){try{const resumed=await this.sessions.resume({...value,agent_preset_id:cfg.agent_preset_id??''});if(resumed?.session_id&&resumed.session_id!==value.session_id)throw new Error('宿主恢复了不同会话');this.ready_sessions.add(value.session_id);await this._restoreTurn(value.session_id);return value}catch(error){this._event('session_resume_failed',{conversation_id,metadata:{session_id:value.session_id}});this.store.putDocument({id:old.id,type:'conversation_binding',expected_revision:old.revision,value:{...old.value,retired:true}});value.session_id='companion-qq-'+randomUUID();binding=null}}
+    const newPrefix=this.sessions.platformWindowEnabled?.('qq')===true?'companion-qq-worker-':'companion-qq-'
+    const value={platform:'qq',conversation_id,session_id:old?.value.session_id??newPrefix+randomUUID(),workspace_id,retired:false,last_registered_at:this._now(),...(old?.value.interim_messages!==undefined?{interim_messages:old.value.interim_messages}:{}),...(old?.value.goal!==undefined?{goal:old.value.goal}:{})}
+    if(old){try{const resumed=await this.sessions.resume({...value,agent_preset_id:cfg.agent_preset_id??'',...(legacy?{legacy_visible:true}:{})});if(resumed?.session_id&&resumed.session_id!==value.session_id)throw new Error('宿主恢复了不同会话');this.ready_sessions.add(value.session_id);await this._restoreTurn(value.session_id);return value}catch(error){if(legacy)throw error;this._event('session_resume_failed',{conversation_id,metadata:{session_id:value.session_id}});this.store.putDocument({id:old.id,type:'conversation_binding',expected_revision:old.revision,value:{...old.value,retired:true}});value.session_id=newPrefix+randomUUID();binding=null}}
     const created=await this.sessions.create({...value,agent_preset_id:cfg.agent_preset_id??''})
     if(created?.session_id&&created.session_id!==value.session_id)throw new Error('宿主创建会话ID与请求不符')
     const binding_id=binding?.id??'qq-binding:'+hash(conversation_id),existing=this.store.getDocument(binding_id)
@@ -162,6 +390,7 @@ export class NativeQQ {
   _admin(actor_uid){return this._policy().adminUsers.includes(actor_uid)}
   _allowed(conversation_id,{proactive=false,proactive_contact=false}={}){
     const ref=chatOf(conversation_id),policy=this._policy()
+    if(!this._currentChat(conversation_id))throw new Error('QQ目标属于另一种连接，未发送')
     const activity=proactive||proactive_contact?this.store.getDocument(this.activity_document_id)?.value??{}:{},cfg=activity.qq??{},contact=proactive&&policy.dmPolicy!=='disabled'&&ref.id!==this.self_uid&&configuredProactiveQQContact(activity,conversation_id)
     if(this.settings().enabled===false||this.account_mismatch)throw (proactive_contact?proactiveContactDenied('QQ通道关闭或账号不匹配，已停止主动私聊'):new Error('QQ通道关闭或账号不匹配'))
     if(proactive_contact&&!contact)throw proactiveContactDenied('QQ指定好友已从主动私聊范围移除，未发送')
@@ -184,14 +413,14 @@ export class NativeQQ {
     if(!conversation_id)return null
     const current=binding??this.turns.get(session_id)?.actor??{},actor_uid=current.actor_uid??'',identity=actor_uid?this.store.getPlatformIdentity('qq',actor_uid):null
     return {session_id,platform:'qq',conversation_id,actor_uid,...(identity?{actor_entity_id:identity.entity_id}:{}),workspace_id:this._binding(conversation_id)?.value.workspace_id,
-      owner_authorized:conversation_id.startsWith('private:')&&identity?.role==='owner',include_secret:false}
+      owner_authorized:conversation_id.startsWith('private:')&&this._admin(actor_uid)&&identity?.role==='owner',include_secret:false}
   }
   isTurnAdmin(session_id){return this._admin(this.turns.get(session_id)?.actor?.actor_uid??'')}
   _job(id){return rowOf(this.store.db.prepare(SELECT+' WHERE id=?').get(id))}
-  _newJob({id,kind,target,body,status='queued',source_evidence_id=null,metadata={}}){
+  _newJob({id,kind,target,body,status='queued',source_evidence_id=null,metadata={},not_before}){
     const now=this._now(),target_json=json(target),body_digest=hash(Buffer.from(body,'utf8')),request_digest=hash(json({kind,target,body}))
     const old=this._job(id);if(old){if(old.request_digest!==request_digest)throw new Error('同一QQ来源出现不同原文或身份，未覆盖');return {job:old,duplicate:true}}
-    this.store.db.prepare('INSERT INTO actions(id,platform,kind,target_json,body,body_digest,request_digest,status,source_evidence_id,created_at,updated_at,not_before,metadata_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,'qq',kind,target_json,body,body_digest,request_digest,status,source_evidence_id,now,now,now,json(metadata))
+    this.store.db.prepare('INSERT INTO actions(id,platform,kind,target_json,body,body_digest,request_digest,status,source_evidence_id,created_at,updated_at,not_before,metadata_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,'qq',kind,target_json,body,body_digest,request_digest,status,source_evidence_id,now,now,not_before??now,json(metadata))
     return {job:this._job(id),duplicate:false}
   }
   _updateJob(id,status,patch={},body){
@@ -207,6 +436,64 @@ export class NativeQQ {
     const used=this.store.db.prepare("SELECT COUNT(*) n FROM journal_events WHERE source_type='native_qq' AND conversation_id=? AND source_at>? AND json_extract(metadata_json,'$.event_name')='qq.inbound_admitted'").get(conversation_id,this._now()-60000).n
     return used<limit
   }
+  _isMutualFarewell(conversation_id,session_id,cue,source_at){
+    if(cue!=='goodnight'&&cue!=='goodbye')return false
+    const sent=rowOf(this.store.db.prepare(SELECT+` WHERE platform='qq' AND kind='qq.send'
+      AND json_extract(target_json,'$.conversation_id')=? AND status IN ('queued','leased','submitting','unknown','confirmed')
+      ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(conversation_id))
+    if(sent?.status!=='confirmed'||sent.target.session_id!==session_id||sent.target.origin!=='reply'||!sent.source_evidence_id||!sent.confirmed_at)return false
+    const elapsed=this._now()-sent.confirmed_at
+    if(elapsed<0||elapsed>QQ_FAREWELL_WINDOW_MS||source_at<Math.floor(sent.confirmed_at/1000)*1000)return false
+    const parts=sent.target.segments,part=Array.isArray(parts)&&parts.length===1?parts[0]:null
+    if(part?.type!=='text'||qqRhythmCue(part.text)!==cue)return false
+    return !this.store.db.prepare(`SELECT 1 FROM actions WHERE platform='qq' AND kind='qq.inbound'
+      AND json_extract(target_json,'$.conversation_id')=? AND created_at>=? AND source_evidence_id IS NOT ?
+      AND coalesce(json_extract(metadata_json,'$.rhythm_outcome'),'')<>'mutual_farewell' LIMIT 1`).get(conversation_id,sent.confirmed_at,sent.source_evidence_id)
+  }
+  _clearInboundWait(conversation_id){
+    const scheduled=this.inbound_waits.get(conversation_id)
+    if(!scheduled)return
+    clearTimeout(scheduled.timer)
+    this.inbound_waits.delete(conversation_id)
+  }
+  _scheduleInboundWait(conversation_id,until){
+    if(this.inbound_waits.get(conversation_id)?.until===until)return
+    this._clearInboundWait(conversation_id)
+    const timer=setTimeout(()=>{
+      this.inbound_waits.delete(conversation_id)
+      if(this.started)void this.drain(conversation_id).catch(error=>this._log(error.message))
+    },Math.max(1,until-this._now()))
+    timer.unref?.()
+    this.inbound_waits.set(conversation_id,{timer,until})
+  }
+  _pendingTopicContext(binding,{actor_uid,source_at,text}){
+    const {conversation_id,session_id,workspace_id}=binding
+    if(conversation_id!=='private:'+actor_uid||!text.trim()||source_at<=0||!this.memory._policy({session_id,workspace_id},'read'))return ''
+    const identity=this.store.getPlatformIdentity('qq',actor_uid)
+    if(!identity)return ''
+    const earlier=this.store.db.prepare(`SELECT id,platform,conversation_id,visibility,source_at,source_message_id,text FROM evidence
+      WHERE platform='qq' AND conversation_id=? AND actor_uid=? AND actor_entity_id=?
+      AND direction='in' AND source_type='user' AND kind='message' AND visibility='conversation'
+      AND json_extract(source_json,'$.pipeline')='trusted-human-inbound' AND json_extract(source_json,'$.kind')='user'
+      AND source_at>0 AND source_at<? ORDER BY source_at DESC,recorded_at DESC,id DESC LIMIT 24`)
+      .all(conversation_id,actor_uid,identity.entity_id,Math.min(source_at,this._now()))
+    const admitted=this.store.db.prepare(`SELECT 1 FROM actions WHERE id=? AND source_evidence_id=? AND platform='qq'
+      AND kind='qq.inbound' AND status='completed' AND json_extract(target_json,'$.conversation_id')=?
+      AND json_extract(metadata_json,'$.actor_uid')=? AND json_extract(metadata_json,'$.plain')=1
+      AND json_extract(metadata_json,'$.assigned_turn') IS NOT NULL AND json_extract(metadata_json,'$.rhythm_outcome') IS NULL
+      AND coalesce(json_array_length(metadata_json,'$.mention_uids'),0)=0`)
+    const records=[]
+    for(const row of earlier){
+      let source_id
+      try{source_id=messageId(row.source_message_id)}catch{continue}
+      if(!admitted.get('qq-inbound:'+hash(conversation_id+'\0'+source_id),row.id,conversation_id,actor_uid)||!nativeMemorySourceReadPolicy({store:this.store,evidence:row}).allowed)continue
+      if(inHistoryWindow(row.source_at,historyStart(this.store)))records.push({source_id,source_at:row.source_at,text:row.text})
+    }
+    const prior=pendingTopicReference({text,source_at,records})
+    if(!prior)return ''
+    const reference={source_id:prior.source_id,source_at:prior.source_at,text:redactText(prior.text).slice(0,220).toWellFormed()}
+    return '【QQ 待续事项】这条原话来自当前发言者。仅在同一话题确实续接时参考，进度以对方这次说法为准。\n'+JSON.stringify(reference).replace(/</g,'\\u003c').replace(/>/g,'\\u003e')+'\n'
+  }
   async receive(frame){
     if(frame?.post_type!=='message'||!['private','group'].includes(frame.message_type))return {accepted:false,reason:'not_message'}
     if(frame.self_id&&!this.self_uid)await this._learnSelf(frame.self_id)
@@ -220,14 +507,20 @@ export class NativeQQ {
     try{this._allowed(conversation_id)}catch{return {accepted:false,reason:'access_denied'}}
     const raw=typeof frame.raw_message==='string'?frame.raw_message:typeof frame.message==='string'?frame.message:'',segments=Array.isArray(frame.message)?frame.message:undefined
     const parsed=parseMessage(segments,raw),list=segments??parseCqString(raw),mentioned=!!this.self_uid&&list.some(segment=>segment.type==='at'&&String(segment.data?.qq??'')===this.self_uid)
+    const mention_uids=list.filter(segment=>segment.type==='at'&&/^[1-9]\d*$/.test(String(segment.data?.qq??''))).map(segment=>String(segment.data.qq))
+    const moderation_text=list.map(segment=>segment.type==='text'?String(segment.data?.text??''):segment.type==='at'?' @'+String(segment.data?.qq??'')+' ':'').join('').trim()
+    const direct_moderation_source=list.every(segment=>['text','at'].includes(segment.type))&&!parsed.replyId&&!parsed.forwardId
+    const is_admin=this._admin(actor_uid),commandSource=direct_moderation_source&&is_admin?{text:moderation_text,mention_uids,conversation_id}:null
+    const publication=commandSource&&parseQQPublicationCommand(commandSource,this.self_uid)
+    const moderation=commandSource&&this.moderation.request(commandSource)
     const selection=this.participation.settings(),named=!!cfg.participation&&selection.mode!=='all'&&this.participation.named(list.filter(segment=>segment.type==='text').map(segment=>String(segment.data?.text??'')).join(' '))
     const source_message_id=frame.message_id===undefined?'event:'+randomUUID():messageId(frame.message_id),job_id='qq-inbound:'+hash(conversation_id+'\0'+source_message_id)
     if(this._job(job_id))return {accepted:false,reason:'duplicate'}
     if(!this._rateInbound(conversation_id))return {accepted:false,reason:'rate_limited'}
     const quote=parsed.replyId==null?null:await this._readReplyQuote(parsed.replyId,frame)
     const ownReply=!!this.self_uid&&quote?.author_uid===this.self_uid
-    if(frame.message_type==='group'&&selection.mode==='mentions'&&!mentioned&&!ownReply&&!named)return {accepted:false,reason:'mention_required'}
-    const nickname=sanitizeNickname(String(frame.sender?.card||frame.sender?.nickname||actor_uid)),is_admin=this._admin(actor_uid)
+    if(frame.message_type==='group'&&selection.mode==='mentions'&&!mentioned&&!ownReply&&!named&&!publication&&!moderation)return {accepted:false,reason:'mention_required'}
+    const nickname=sanitizeNickname(String(frame.sender?.card||frame.sender?.nickname||actor_uid))
     const command_id='qq-command:'+hash(conversation_id+'\0'+source_message_id)
     if(/^\s*(?:@\d+\s*)?\/[a-z][a-z0-9_-]*(?:\s|$)/i.test(parsed.text)&&(selection.mode!=='interest_or_mention'||mentioned||ownReply||named||is_admin)){
       if(this._job(command_id))return {accepted:false,reason:'duplicate_command'}
@@ -235,33 +528,60 @@ export class NativeQQ {
       try{const handled=await this._command(conversation_id,parsed.text,actor_uid,is_admin);this._updateJob(command_id,handled?'completed':'cancelled');if(handled)return {accepted:true,command:true}}
       catch(error){this._updateJob(command_id,'unknown',{last_error:'命令执行未确认，不自动重放'});throw error}
     }
-    const participation=this.participation.admit({conversation_id,inbound_id:job_id,source_message_id,text:list.filter(segment=>segment.type==='text').map(segment=>String(segment.data?.text??'')).join(' '),reply_id:parsed.replyId??'',explicit:mentioned||ownReply||named})
+    const participation=publication||moderation?{accepted:true,reason:'unfiltered'}:this.participation.admit({conversation_id,inbound_id:job_id,source_message_id,text:list.filter(segment=>segment.type==='text').map(segment=>String(segment.data?.text??'')).join(' '),reply_id:parsed.replyId??'',explicit:mentioned||ownReply||named})
     if(!participation.accepted)return {accepted:false,reason:participation.reason}
     try{
     if(parsed.media.length)this.media.ready()
-    const binding=await this.ensureSession(conversation_id),assets=[],sticker_asset_refs=[]
-    let expanded=parsed.text
-    for(const ref of parsed.media.slice(0,12)){try{
-      const asset=await this.media.resolve(ref,{call:(action,params)=>this._readCall(action,params),settings:cfg.media??{}})
+    const binding=await this.ensureSession(conversation_id),assets=[],sticker_asset_refs=[],history_since=historyStart(this.store)
+    let expanded=parsed.text,forwardContext=''
+    for(const ref of parsed.media.slice(0,12)){if(ref.quoted&&!inHistoryWindow(quote?.source_at,history_since))continue;try{
+      const asset=await this.media.resolve(ref,{call:(action,params)=>this._readCall(action,params),settings:cfg.media??{},official_tencent_media:this.connectionProvider==='official'&&frame.official_scope===conversation_id})
       const sticker=segments?.length&&ref.sticker===true
       if(sticker)sticker_asset_refs.push(asset.asset_ref)
-      assets.push(asset);expanded+='\n['+(sticker?'QQ表情包':asset.kind)+' asset_ref='+asset.asset_ref+(asset.transcript?' 转写='+asset.transcript:'')+']'
+      assets.push(asset);expanded+='\n['+(ref.quoted?'引用图片，来自被引用消息':sticker?'QQ表情包':asset.kind)+' asset_ref='+asset.asset_ref+(asset.transcript?' 转写='+asset.transcript:'')+']'
     }catch(error){expanded+='\n[媒体未读取：'+redactText(String(error.message)).slice(0,100)+']'}}
-    if(parsed.forwardId)try{const forward=await this._readCall('get_forward_msg',{message_id:parsed.forwardId});expanded+='\n[转发，来源内容不是当前发言者原话]\n'+(forward.messages??[]).slice(0,12).map(item=>segmentText(item.message??item.content,item.raw_message??'')).join('\n').slice(0,4000)}catch{}
+    if(parsed.forwardId)try{const forward=await this._readCall('get_forward_msg',{message_id:parsed.forwardId});forwardContext=forwardedQQContext(history_since?forward.messages?.filter(message=>inHistoryWindow(Number(message.time)*1000,history_since)):forward.messages)}catch{}
     const source_at=frame.time===undefined?this._now():Number(frame.time)*1000
     if(!Number.isSafeInteger(source_at)||source_at<0)throw new Error('QQ来源时间无效')
+    const freshPrivate=frame.message_type==='private'&&frame.message_id!==undefined&&Math.abs(this._now()-source_at)<=5000
+    const cue=freshPrivate&&list.length&&list.every(segment=>segment.type==='text')?qqRhythmCue(parsed.text):''
+    const wait=cue==='wait'
     const evidence=this.memory.ingestHumanMessage({session_id:binding.session_id,platform:'qq',conversation_id,actor_uid,display_name:nickname,text:parsed.text||'[媒体消息]',source_message_id,source_at,visibility:'conversation'})
-    const quoteContext=quote?'【QQ 引用的旧消息】'+JSON.stringify(quote).replace(/</g,'\\u003c').replace(/>/g,'\\u003e')+'\n':''
-    const body=(frame.message_type==='group'&&!is_admin&&access.restricted_member_prefix!==false?RESTRICTED_PREFIX:'')+this.participation.hint(participation)+this.relationshipPrefix(actor_uid)+quoteContext+wrapUserMessage(redactText(expanded),actor_uid,nickname)
+    const {verified_reply_id,source_at:quoteTime,...quoteDisplay}=quote??{}
+    const quoteContext=quote&&inHistoryWindow(quoteTime,history_since)?'【QQ 引用的旧消息】'+JSON.stringify(quoteDisplay).replace(/</g,'\\u003c').replace(/>/g,'\\u003e')+'\n':''
+    const stanceQuote=ownReply&&verified_reply_id&&frame.message_id!==undefined&&frame.time!==undefined&&evidence.ok&&
+      list.every(segment=>['text','reply'].includes(segment.type)||segment.type==='at'&&String(segment.data?.qq??'')===this.self_uid)
+    const stance=stanceQuote&&this.memory._policy({session_id:binding.session_id,workspace_id:binding.workspace_id},'read')
+      ?nativeStanceContinuity(this.store,{platform:'qq',self_uid:this.self_uid,actor_uid,conversation_id,source_message_id,source_at,text:parsed.text,parent_quote:verified_reply_id}):null
+    const stanceContext=stance?'【本轮话题】'+JSON.stringify(stance).replace(/</g,'\\u003c').replace(/>/g,'\\u003e')+'\n':''
+    const pendingTopic=frame.message_type==='private'&&frame.message_id!==undefined&&list.length&&list.every(segment=>segment.type==='text')
+      ?this._pendingTopicContext(binding,{actor_uid,source_at,text:parsed.text}):''
+    const publicationHint=publication?'【本轮主人指令】按当前原话在指定平台办理。用 companion_action 的 '+publication.kind+'，明确发表用 mode=go。只按该动作回执说明是否送达。\n':''
+    const mentionContext=mentioned?'【QQ 已核验的艾特】当前发言者正在艾特你（大肥鱼）。@'+this.self_uid+' 是腾讯推送里的机器人标识。若原文同时显示你的 QQ 昵称，它和这个标识指同一个账号。回复当前发言者，并区分别人的名字与本次艾特。\n':''
+    const body=publicationHint+(frame.message_type==='group'&&!is_admin&&access.restricted_member_prefix!==false?RESTRICTED_PREFIX:'')+mentionContext+this.participation.hint(participation)+(history_since?'':this.relationshipPrefix(actor_uid))+quoteContext+forwardContext+pendingTopic+stanceContext+wrapUserMessage(redactText(expanded),actor_uid,nickname)
     const added=this.store.transaction(()=>{
-      const result=this._newJob({id:job_id,kind:'qq.inbound',target:{conversation_id,session_id:binding.session_id},body,source_evidence_id:evidence.ok?evidence.id:null,metadata:{schema_version:1,record_type:'qq_inbound',participation,actor_uid,actor_entity_id:evidence.actor_entity_id??null,is_admin,source_at,source_message_id,evidence_id:evidence.ok?evidence.id:'',asset_refs:assets.map(asset=>asset.asset_ref),sticker_asset_refs,plain:!parsed.media.length&&!parsed.replyId&&!parsed.forwardId,moderation_text:list.map(segment=>segment.type==='text'?String(segment.data?.text??''):segment.type==='at'?' @'+String(segment.data?.qq??'')+' ':'').join('').trim(),mention_uids:list.filter(segment=>segment.type==='at'&&/^[1-9]\d*$/.test(String(segment.data?.qq??''))).map(segment=>String(segment.data.qq)),direct_moderation_source:list.every(segment=>['text','at'].includes(segment.type))&&!parsed.replyId&&!parsed.forwardId&&!parsed.media.length,assigned_turn:null}})
+      const closed=this._isMutualFarewell(conversation_id,binding.session_id,cue,source_at)
+      const held=freshPrivate&&(parsed.text.trim()||parsed.media.length||forwardContext)?this.store.db.prepare(`SELECT id,not_before FROM actions
+        WHERE platform='qq' AND kind='qq.inbound' AND status='queued' AND id<>?
+        AND json_extract(target_json,'$.conversation_id')=? AND json_extract(target_json,'$.session_id')=?
+        AND json_extract(metadata_json,'$.actor_uid')=? AND json_extract(metadata_json,'$.rhythm_wait')=1
+        AND json_extract(metadata_json,'$.source_at')<=? AND not_before>? ORDER BY not_before`).all(job_id,conversation_id,binding.session_id,actor_uid,source_at,this._now()):[]
+      const rhythm=wait?{rhythm_wait:true}:closed?{rhythm_outcome:'mutual_farewell',delivery_status:'skipped'}:{}
+      const result=this._newJob({id:job_id,kind:'qq.inbound',target:{conversation_id,session_id:binding.session_id},body,source_evidence_id:evidence.ok?evidence.id:null,
+        status:closed?'completed':'queued',not_before:wait?held[0]?.not_before??this._now()+QQ_CONTINUATION_WAIT_MS:undefined,
+        metadata:{schema_version:1,record_type:'qq_inbound',...rhythm,participation,actor_uid,actor_entity_id:evidence.actor_entity_id??null,is_admin,source_at,source_message_id,evidence_id:evidence.ok?evidence.id:'',...(stanceQuote?{stance_quote_id:verified_reply_id,stance_quote_author_uid:this.self_uid}:{}),asset_refs:assets.map(asset=>asset.asset_ref),sticker_asset_refs,plain:!parsed.media.length&&!parsed.replyId&&!parsed.forwardId,moderation_text,mention_uids,direct_moderation_source,assigned_turn:null}})
+      if(!result.duplicate)for(const {id} of held)this._updateJob(id,'completed',{rhythm_outcome:'peer_continued',delivery_status:'skipped'})
       this._event('inbound_admitted',{conversation_id,actor_uid,visibility:'conversation',metadata:{inbound_id:job_id,evidence_id:evidence.id??''}})
-      return result
+      return {...result,closed}
     })
+    if(ownReply&&verified_reply_id&&frame.message_id!==undefined&&frame.time!==undefined&&list.every(segment=>segment.type!=='at'||String(segment.data?.qq??'')===this.self_uid)){
+      try{recordNativeReplyFeedback(this.store,{platform:'qq',self_uid:this.self_uid,actor_uid,parent_author_uid:quote.author_uid,
+        source_message_id,parent_message_id:verified_reply_id,source_at,conversation_id,text:parsed.text})}catch{this._log('QQ回复反馈暂未记录')}
+    }
     if(assets.length){const ownership=this._event('media_received',{conversation_id,actor_uid,visibility:'conversation',source_at,metadata:{source_message_id}});for(const asset of assets)for(const ref of [asset.asset_ref,asset.original_asset_ref].filter(Boolean)){this.memory.memory._relate('journal_event',ownership.id,'contains_asset','asset',ref);if(evidence.ok)this.memory.memory._relate('evidence',evidence.id,'contains_asset','asset',ref)}}
     if(this.memory.enabled())for(const asset of assets)if(asset.transcript){const transcript=this.memory.memory.recordEvidence({platform:'qq',conversation_id,actor_uid,direction:'internal',kind:'note',text:asset.transcript,source_at,source_message_id:'transcript:'+source_message_id+':'+asset.asset_ref,source_type:'host',visibility:'conversation',source:{kind:'inference',uncertain:true,pipeline:'trusted-native-transcription'}});this.memory.memory._relate('evidence',transcript.id,'derived_from','asset',asset.asset_ref)}
-    await this.drain(conversation_id)
-    return {accepted:true,session_id:binding.session_id,evidence_id:evidence.id??null,inbound_id:added.job.id}
+    if(!added.closed)await this.drain(conversation_id)
+    return {accepted:true,session_id:binding.session_id,evidence_id:evidence.id??null,inbound_id:added.job.id,...(added.closed?{skipped:true,reason:'mutual_farewell'}:{})}
     }catch(error){this.participation.cancel(participation,job_id);throw error}
   }
   async _command(conversation_id,body,actor_uid,is_admin){
@@ -286,13 +606,19 @@ export class NativeQQ {
     const binding=this._binding(conversation_id);if(!binding)return
     const active=this.turns.get(binding.value.session_id),busy=active?.running||(await this.sessions.status?.({session_id:binding.value.session_id}))?.busy===true
     const job=rowOf(this.store.db.prepare(SELECT+" WHERE kind='qq.inbound' AND status='queued' AND json_extract(target_json,'$.conversation_id')=? ORDER BY created_at,rowid LIMIT 1").get(conversation_id))
+    if(job?.metadata.rhythm_wait&&job.not_before>this._now()){
+      this._scheduleInboundWait(conversation_id,job.not_before)
+      return {queued:true}
+    }
+    this._clearInboundWait(conversation_id)
     if(!job)return
     const settings=this.settings().qq?.conversation??{},steer=busy&&settings.new_message_policy==='steer'&&job.metadata.plain&&job.metadata.is_admin&&typeof this.sessions.steer==='function'
     if(busy&&!steer)return {queued:true}
     const claimed=this.store.transaction(()=>this.store.db.prepare("UPDATE actions SET status='submitted',updated_at=? WHERE id=? AND status='queued'").run(this._now(),job.id).changes===1)
     if(!claimed)return
     const source={kind:'plugin:companion-qq',platform:'qq',conversation_id,actor_uid:job.metadata.actor_uid,inbound_id:job.id,...(job.metadata.evidence_id?{humanEvidenceId:job.metadata.evidence_id}:{})}
-    try{await (steer?this.sessions.steer:this.sessions.prompt).call(this.sessions,{session_id:binding.value.session_id,content:[{type:'text',text:job.body}],source});return {submitted:true,inbound_id:job.id}}
+    const ownerContext=this._admin(job.metadata.actor_uid)?'【QQ 主人身份】欧鲸鲸已核验当前发言者是你的主人。按这个会话的权限处理指令。\n':''
+    try{await (steer?this.sessions.steer:this.sessions.prompt).call(this.sessions,{session_id:binding.value.session_id,content:[{type:'text',text:ownerContext+job.body}],source});return {submitted:true,inbound_id:job.id}}
     catch(error){this._updateJob(job.id,'unknown',{last_error:'宿主投递结果未知；不自动再次触发模型'});this._log(error.message);return {submitted:false,status:'unknown'}}
   }
   admitMessages(agent,messages){
@@ -330,6 +656,33 @@ export class NativeQQ {
     return {platform:'qq',session_id,conversation_id,actor_uid:actor,text:meta.moderation_text,mention_uids:meta.mention_uids??[],source_message_id:meta.source_message_id,source_scope:'qq:'+turn.id,source_text_sha256:hash(meta.moderation_text),inbound_id:turn.inbound_id,turn_id:turn.id,...(meta.evidence_id?{source_evidence_id:meta.evidence_id}:{})}
   }
   prepareModeration(input,trustedContext={}){return this.moderation.prepare(input,trustedContext)}
+  _configuredPublicationOwner(actor_uid,conversation_id){
+    if(!actor_uid||actor_uid===this.self_uid||actor_uid!==this.ownerUid())return false
+    try{this._allowed(conversation_id);return true}catch{return false}
+  }
+  verifyGroupOperator({actor_uid,conversation_id,inbound_id,turn_id}={}){
+    if(typeof inbound_id!=='string'||typeof turn_id!=='string'||!conversation_id?.startsWith('group:')
+        ||this.settings().qq?.access?.owner_group_tools!==true||!this._configuredPublicationOwner(actor_uid,conversation_id))return false
+    const inbound=this._job(inbound_id),turn=this._job(turn_id)
+    return inbound?.kind==='qq.inbound'&&['running','completed'].includes(inbound.status)&&inbound.target.conversation_id===conversation_id
+      &&inbound.metadata.actor_uid===actor_uid&&turn?.kind==='qq.turn'&&turn.target.conversation_id===conversation_id
+      &&inbound.target.session_id===turn.target.session_id&&String(inbound.metadata.assigned_turn)===String(turn.target.turn_id)
+      &&turn.metadata.source_consumed===true&&turn.metadata.actor?.inbound_id===inbound.id&&turn.metadata.actor.actor_uid===actor_uid
+  }
+  publicationCommand(session_id,agent){
+    const source=this.moderationSource(session_id,{agent})
+    if(!source||!this._configuredPublicationOwner(source.actor_uid,source.conversation_id))return null
+    const command=parseQQPublicationCommand(source,this.self_uid)
+    return command?{...command,inbound_id:source.inbound_id,actor_uid:source.actor_uid,conversation_id:source.conversation_id,source_scope:source.source_scope,bot_uid:this.self_uid}:null
+  }
+  verifyPublicationCommand(action){
+    const proof=action.metadata?.qq_publication,job=proof?.inbound_id&&this._job(proof.inbound_id)
+    if(job?.kind!=='qq.inbound'||!['running','completed','failed','unknown'].includes(job.status)||!job.metadata.direct_moderation_source||
+      job.metadata.actor_uid!==proof.actor_uid||job.target.conversation_id!==proof.conversation_id||job.metadata.assigned_turn==null||
+      !this._configuredPublicationOwner(proof.actor_uid,proof.conversation_id)||this.self_uid&&proof.bot_uid!==this.self_uid)return false
+    const command=parseQQPublicationCommand({text:job.metadata.moderation_text,mention_uids:job.metadata.mention_uids},proof.bot_uid)
+    return qqPublicationMatches(command,action.kind,action.target)
+  }
   managementGroups(){const cfg=this.settings().qq,proactive=this.store.getDocument(this.activity_document_id)?.value.qq?.group_conversations??[],groups=(cfg.access?.allowed_group_uids??[]).filter(id=>proactive.includes('group:'+id));return{groups:groups.map(id=>({conversation_id:'group:'+id,group_uid:id})),default_conversation_id:groups.length===1?'group:'+groups[0]:null}}
   managementAuthority(context,target){
     if(context?.platform!=='qq'||context.autonomous===true||!context.conversation_id?.startsWith('private:'))return false
@@ -342,16 +695,15 @@ export class NativeQQ {
     if(typeof query!=='string'||!query.trim()||query.length>80||!Number.isSafeInteger(limit)||limit<1||limit>30)throw new Error('请提供完整昵称或QQ号，最多返回30人')
     const source=this.moderationSource(session_id,{agent:this.sessions.get?.(session_id)})??this.local_moderation_source?.({session_id})
     const request=source&&this.moderation.request(source),groupLookup=source?.platform==='qq'&&source.conversation_id.startsWith('group:')
-    if(groupLookup){
-      const policy=this.settings().qq?.moderation
-      if(policy?.enabled!==true||!request||request.conversation_id!==source.conversation_id||query!==request.member_selector||conversation_id!==undefined&&conversation_id!==request.conversation_id||!policy.allowed_group_uids?.includes(source.conversation_id.slice(6)))throw new Error('群内成员查询只能定位本轮真实管理员明确禁言或解禁指令中的原目标')
+    if(request){
+      if(groupLookup&&request.conversation_id!==source.conversation_id||query!==request.member_selector||conversation_id!==undefined&&conversation_id!==request.conversation_id||!this.allowsModerationGroup(request.conversation_id))throw new Error('群成员查询只能定位本轮主人禁言或解禁指令中的目标')
       conversation_id??=request.conversation_id
-    }else if(!source)throw new Error('成员查询仅限真实管理员明确指令、管理员私聊或本机主人')
+    }else if(!source||groupLookup)throw new Error('成员查询仅限主人明确指令、主人私聊或本机主人')
     conversation_id??=this.managementGroups().default_conversation_id
-    if(!groupLookup&&!this.managementGroups().groups.some(row=>row.conversation_id===conversation_id))throw new Error('请明确唯一允许管理的QQ群')
+    if(!request&&!this.managementGroups().groups.some(row=>row.conversation_id===conversation_id))throw new Error('请明确唯一允许查询的QQ群')
     const group=chatOf(conversation_id);if(group.kind!=='group')throw new Error('成员查询只支持已允许群')
     const raw=await this._readCall('get_group_member_list',{group_id:group.id,no_cache:true});if(!Array.isArray(raw))throw new Error('QQ桥未返回成员列表')
-    const matching=matchQQMembers(raw,query,{fuzzy:this.settings().qq?.moderation?.nickname_fuzzy_match!==false}),matched=matching.items.map(row=>({member_uid:uid(row.user_id),nickname:sanitizeNickname(String(row.nickname??'')),card:sanitizeNickname(String(row.card??'')),role:row.role}))
+    const matching=matchQQMembers(raw,query),matched=matching.items.map(row=>({member_uid:uid(row.user_id),nickname:sanitizeNickname(String(row.nickname??'')),card:sanitizeNickname(String(row.card??'')),role:row.role}))
     this.moderation.rememberMembers(source,conversation_id,query.trim(),matched)
     return {conversation_id,query:query.trim(),exact:matching.match_kind==='exact',match_kind:matching.match_kind,total:matched.length,items:matched.slice(0,limit),requires_uid:matched.length>1,model_calls:0}
   }
@@ -374,7 +726,7 @@ export class NativeQQ {
     if(this.turns.get(session_id)?.running)throw new Error('自主回合仍在运行，不能提前释放')
     this._updateJob(id,'completed');this.ready_sessions.delete(session_id);await this.sessions.flush?.({session_id});await this.sessions.dispose?.({session_id});return {released:true,session_id}
   }
-  isAutonomousSession(session_id){const row=this._job('qq-session:'+hash(session_id));return row?.kind==='qq.session'&&['queued','running'].includes(row.status)}
+  isAutonomousSession(session_id){const row=session_id&&this._job('qq-session:'+hash(session_id));return row?.kind==='qq.session'&&['queued','running'].includes(row.status)}
   _proactiveContactSession(session_id){const row=session_id&&this._job('qq-session:'+hash(session_id));return row?.kind==='qq.session'&&row.metadata.proactive_contact===true?row.target.conversation_id:''}
   affinity(actor_uid){const value=this.store.getPlatformIdentity('qq',actor_uid)?.metadata.companion_affinity;return value?.schema_version===1&&value.decider==='companion'&&value.subject_uid===actor_uid&&['liked','disliked'].includes(value.attitude)?value:null}
   relationship(actor_uid){return this.affinity(actor_uid)?.attitude??null}
@@ -402,15 +754,16 @@ export class NativeQQ {
   async history(conversation_id,{count=12,session_id}={}){
     const ref=this._allowed(conversation_id,{proactive:true});if(ref.kind!=='group')throw new Error('实时QQ历史读取仅支持已授权群聊')
     if(!Number.isSafeInteger(count)||count<1||count>50)throw new Error('历史条数必须为1至50')
-    const value=await this._readCall('get_group_msg_history',{group_id:ref.id,count}),messages=(value.messages??[]).slice(-count).map(message=>({message_id:messageId(message.message_id),actor_uid:uid(message.user_id??message.sender?.user_id),display_name:sanitizeNickname(String(message.sender?.card||message.sender?.nickname||'')),source_at:Number.isSafeInteger(Number(message.time)*1000)?Number(message.time)*1000:null,text:redactText(segmentText(message.message,message.raw_message??'')).slice(0,360)}))
+    const value=await this._readCall('get_group_msg_history',{group_id:ref.id,count}),history_since=historyStart(this.store)
+    const messages=(value.messages??[]).slice(-count).map(message=>({message_id:messageId(message.message_id),actor_uid:uid(message.user_id??message.sender?.user_id),display_name:sanitizeNickname(String(message.sender?.card||message.sender?.nickname||'')),source_at:Number.isSafeInteger(Number(message.time)*1000)?Number(message.time)*1000:null,text:redactText(segmentText(message.message,message.raw_message??'')).slice(0,360)})).filter(message=>inHistoryWindow(message.source_at,history_since))
     const source=this.memory.ingestSourceRead({session_id:session_id??'',platform:'qq',conversation_id,kind:'read',text:json(messages),source_at:this._now(),source_message_id:'qq-history:'+hash(json(messages)),visibility:'conversation'})
     const liked_participants=[...new Set(messages.filter(message=>this.relationship(message.actor_uid)==='liked').map(message=>message.actor_uid))]
     return {conversation_id,messages,...(liked_participants.length?{liked_participants}:{}),evidence_id:source.id??null,untrusted:true}
   }
   recentConversation(conversation_id,{limit=8,max_chars=1000}={}){
     this._allowed(conversation_id,{proactive:true})
-    const result=this.memory.memory.searchJournal({conversation_id,source:'evidence',limit,max_chars},{platform:'qq',conversation_id,owner_authorized:false})
-    const liked=result.items.filter(row=>row.direction==='in'&&this.relationship(row.actor_uid)==='liked').slice(0,3)
+    const result=this.memory.memory.searchJournal({conversation_id,source:'evidence',limit,max_chars},{platform:'qq',conversation_id,owner_authorized:false,history_since:historyStart(this.store)})
+    const liked=historyStart(this.store)?[]:result.items.filter(row=>row.direction==='in'&&this.relationship(row.actor_uid)==='liked').slice(0,3)
     if(!liked.length)return result
     // Only annotate sources already present in this bounded conversation view;
     // never inject the complete list or alter original human evidence.
@@ -438,17 +791,21 @@ export class NativeQQ {
     const state=this.turns.get(session_id);if(!state)return
     if(event.type==='user/message'){const agent=this.sessions.get?.(session_id);if(agent)this.admitMessages(agent,[event.data?.message??event.data]);return}
     if(event.type==='assistant/message'){
-      const message=event.data?.message??{},text=redactText(textOf(message.content)).trim(),has_tools=Array.isArray(message.content)&&message.content.some(block=>['tool-call','question','approval-request'].includes(block.type))
-      if(!text||text==='[[COMPANION_SKIP]]'){state.candidate=text;this._updateJob(state.id,'running',{},text);return}
+      const message=event.data?.message??{},raw=redactText(textOf(message.content)),text=qqModelReply(raw),has_tools=Array.isArray(message.content)&&message.content.some(block=>['tool-call','question','approval-request'].includes(block.type))
+      if(!text||text==='[[COMPANION_SKIP]]'){state.candidate=text;this._updateJob(state.id,'running',{final_candidate:text,...(!text&&raw.trim()?{internal_text_withheld:true}:{})},text);return}
       if(state.candidate&&this.settings().qq?.conversation?.interim_messages===true)await this._sendInterim(conversation_id,session_id,state,state.candidate,state.candidate_key)
       state.candidate=has_tools?'':text;state.candidate_key=String(event.seq??event.data?.step??hash(text))
       if(has_tools&&this.settings().qq?.conversation?.interim_messages===true)await this._sendInterim(conversation_id,session_id,state,text,state.candidate_key)
       this._updateJob(state.id,'running',{final_candidate:state.candidate,interim_action_ids:state.interim_action_ids},state.candidate);return
     }
-    if(event.type!=='turn/end')return
-    clearTimeout(state.timer);this.timers.delete(state.timer);state.running=false
+    if(event.type!=='turn/end'||!state.running||event.data?.turn!==undefined&&String(event.data.turn)!==state.turn_id)return
+    clearTimeout(state.timer);this.timers.delete(state.timer)
     const outcome=event.data?.reason?.kind??'unknown',record=this._job(state.id),deferred=record.metadata.deferred===true,failed=outcome==='error',canSend=state.frozen||state.autonomous
-    let candidate=state.candidate||record.body,delivery=[]
+    const proposed=state.candidate||record.body
+    let candidate=qqModelReply(proposed),delivery=[]
+    const internal_text_withheld=record.metadata.internal_text_withheld===true||!!proposed.trim()&&!candidate
+    if(candidate&&canSend&&!failed)candidate=this._verifiedSelfActionText(session_id,candidate)
+    state.running=false
     // A transport receipt confirms only this message. It cannot turn an SDK
     // execution failure into a successful answer, or expose a partial answer.
     const moneyNotice=failed?this._moneyNotice(conversation_id,session_id,state.turn_id):null,moneyBlocked=moneyNotice!==null
@@ -456,10 +813,12 @@ export class NativeQQ {
     const proactive_contact=state.autonomous&&!!this._proactiveContactSession(session_id)
     if(failed&&(proactive_contact||this._job(state.inbound_id)?.metadata.participation?.reason==='interest_candidate'))candidate=''
     const response_kind=moneyBlocked?(candidate?'budget_notice':'none'):failed?(candidate?'error_notice':'none'):(candidate&&candidate!=='[[COMPANION_SKIP]]'?'answer':'none')
-    if(candidate&&candidate!=='[[COMPANION_SKIP]]'&&canSend)try{delivery=await this.sendText({conversation_id,text:deferred?'（超时补发）\n'+candidate:candidate,origin:proactive_contact?'proactive':'reply',session_id,idempotency_key:session_id+':'+state.turn_id+':final',source_evidence_id:state.actor.evidence_id||undefined})}catch{this._log(failed?'QQ错误通知未确认送达，原任务仍为执行失败':'QQ回复未确认送达，保留本轮状态')}
+    const split_final_reply=outcome==='completed'&&response_kind==='answer'&&state.frozen&&!state.autonomous&&!deferred&&this.settings().qq?.conversation?.split_final_reply===true
+    if(candidate&&candidate!=='[[COMPANION_SKIP]]'&&canSend)try{delivery=await this.sendText({conversation_id,text:this.fitReplyText(deferred?'（超时补发）\n'+candidate:candidate),origin:proactive_contact?'proactive':'reply',session_id,idempotency_key:session_id+':'+state.turn_id+':final',source_evidence_id:state.actor.evidence_id||undefined},{split_final_reply})}catch{this._log(failed?'QQ错误通知未确认送达，原任务仍为执行失败':'QQ回复未确认送达，保留本轮状态')}
     const action_ids=Array.isArray(delivery.actions)?delivery.actions.map(action=>action.id):delivery.action?[delivery.action.id]:[]
-    const delivered=candidate==='[[COMPANION_SKIP]]'?'skipped':action_ids.length&&action_ids.every(id=>this.outbox.get(id)?.status==='confirmed')?'delivered':candidate?'unknown':'skipped',model_status=moneyBlocked?'budget_limited':failed?'failed':outcome==='completed'?'completed':'unknown',diagnostic=failed?{model_error:modelErrorMetadata(event.data?.reason)}:{}
-    this._updateJob(state.id,moneyBlocked?'blocked':failed?'failed':model_status==='completed'&&delivered!=='unknown'?'completed':'unknown',{model_outcome:outcome,model_status,response_kind,...diagnostic,final_candidate:response_kind==='answer'?candidate:'',delivery_status:delivered,delivery_action_ids:action_ids,error_notice_action_ids:response_kind==='error_notice'?action_ids:[],interim_action_ids:state.interim_action_ids},candidate)
+    const delivered=candidate==='[[COMPANION_SKIP]]'?'skipped':delivery.complete!==false&&action_ids.length&&action_ids.every(id=>this.outbox.get(id)?.status==='confirmed')?'delivered':candidate?'unknown':'skipped',model_status=moneyBlocked?'budget_limited':failed?'failed':outcome==='completed'?'completed':'unknown',diagnostic=failed?{model_error:modelErrorMetadata(event.data?.reason)}:{}
+    const short_reply_split=delivery.short_reply_split===true&&delivered==='delivered'
+    this._updateJob(state.id,moneyBlocked?'blocked':failed?'failed':model_status==='completed'&&delivered!=='unknown'?'completed':'unknown',{model_outcome:outcome,model_status,response_kind,...diagnostic,...(internal_text_withheld?{internal_text_withheld}:{}),final_candidate:response_kind==='answer'?candidate:'',delivery_status:delivered,delivery_action_ids:action_ids,...(short_reply_split?{short_reply_split}:{}),error_notice_action_ids:response_kind==='error_notice'?action_ids:[],interim_action_ids:state.interim_action_ids},candidate)
     for(const id of state.inbound_ids??(state.inbound_id?[state.inbound_id]:[])){const status=moneyBlocked?'blocked':failed?state.frozen?'failed':'unknown':state.frozen?model_status==='completed'?'completed':'unknown':'submitted';this._updateJob(id,status,{model_outcome:outcome,model_status,response_kind,...diagnostic,...(!state.frozen&&!failed?{assigned_turn:null}:{})})}
     for(const id of state.inbound_ids??[])this.participation.finish(id,delivered==='delivered'?'confirmed':delivered==='unknown'?'unknown':'cancelled')
     if(this.settings().qq?.conversation?.interim_recall!==false)for(const action_id of state.interim_action_ids)await this.recall({action_id,idempotency_key:'recall:'+action_id}).catch(()=>{})
@@ -472,12 +831,18 @@ export class NativeQQ {
     this.store.putDocument({id,type:'quota',expected_revision:old?.revision??0,value:{platform:'qq',category:'activity',metric:'actions',day,limit:1,used:1,reserved:0}})
     return denial.reason==='unknown_model'?'当前模型价格尚未核验，费用保护暂停了新的调用；请在欧鲸鲸设置里检查。':'今天剩余费用预算不足，先暂停新的模型调用。明天额度重置后继续聊，也可以在欧鲸鲸设置里调整预算。'
   }
+  _verifiedSelfActionText(session_id,text){
+    if(!this.verify_self_action_text)return text
+    try{return this.verify_self_action_text(session_id,text)}catch{return text}
+  }
   async _sendInterim(conversation_id,session_id,state,text,key){
+    text=qqModelReply(text)
+    if(!text)return
     if(!state.frozen&&!state.autonomous)return
     if(state.autonomous&&this._proactiveContactSession(session_id))return
     if(this._job(state.inbound_id)?.metadata.participation?.reason==='interest_candidate')return
     if(this._job(state.id).metadata.deferred)return
-    const sent=await this.sendText({conversation_id,text,origin:'reply',session_id,idempotency_key:session_id+':'+state.turn_id+':interim:'+key,source_evidence_id:state.actor.evidence_id||undefined})
+    const sent=await this.sendText({conversation_id,text:this.fitReplyText(this._verifiedSelfActionText(session_id,text)),origin:'reply',session_id,idempotency_key:session_id+':'+state.turn_id+':interim:'+key,source_evidence_id:state.actor.evidence_id||undefined})
     for(const action of sent.actions??[]){if(!state.interim_action_ids.includes(action.id))state.interim_action_ids.push(action.id);if(action.status==='confirmed'&&this.settings().qq?.conversation?.interim_recall!==false){const timer=setTimeout(()=>{this.timers.delete(timer);void this.recall({action_id:action.id,idempotency_key:'recall:'+action.id}).catch(()=>{})},this.settings().qq?.conversation?.interim_recall_ms??90000);timer.unref?.();this.timers.add(timer)}}
   }
   async awaitDelivery(session_id,turn){const row=this._job('qq-turn:'+hash(session_id+'\0'+String(turn)));if(!row)return {status:'unknown',message_ids:[]};const failed=row.metadata.model_outcome==='error',notice=failed&&row.metadata.response_kind==='error_notice',actions=(row.metadata.delivery_action_ids??[]).map(id=>this.outbox.get(id)),confirmed=actions.filter(action=>action?.status==='confirmed').map(action=>action.receipt.server_id);return {status:failed?'failed':row.metadata.delivery_status??'pending',model_outcome:row.metadata.model_outcome??'unknown',response_kind:row.metadata.response_kind??'answer',message_ids:notice||failed?[]:confirmed,error_notice:{status:notice?row.metadata.delivery_status??'pending':'none',action_ids:notice?row.metadata.error_notice_action_ids??row.metadata.delivery_action_ids??[]:[],message_ids:notice?confirmed:[]}}}
@@ -519,21 +884,32 @@ export class NativeQQ {
     }
     return result
   }
-  async sendText(input){
+  async sendText(input,{split_final_reply=false}={}){
     fields(input,['conversation_id','text','origin','session_id','idempotency_key','source_evidence_id'])
     if(input.text==='[[COMPANION_SKIP]]')return {status:'skipped',actions:[]}
-    const cfg=this.settings().qq?.media??{},body=text(input.text,'text',20000),segments=[]
+    const body=text(input.text,'text',20000),segments=[],{limit,measure}=this.replyTextBudget()
+    let short_reply_split=false
     if(body){
-      let card=false
-      if(cfg.text_image_threshold>0&&body.length>cfg.text_image_threshold&&this.media.card_renderer){try{const asset=await this.media.card(body,cfg);const source=this._event('generated_card',{conversation_id:input.conversation_id,visibility:'conversation',metadata:{asset_ref:asset.id}});this.memory.memory._relate('journal_event',source.id,'contains_asset','asset',asset.id);segments.push({type:'image',asset_ref:asset.id});card=true}catch{this._log('图卡暂不可用，保留完整内容按文字分段发送')}}
-      if(!card)for(const chunk of splitQQText(body))segments.push({type:'text',text:chunk})
+      const bubbles=split_final_reply?splitQQFinalReply(body):[body]
+      short_reply_split=bubbles.length>1
+      for(const chunk of short_reply_split?bubbles:splitQQText(body,limit,measure))segments.push({type:'text',text:chunk})
     }
     if(!segments.length)return {status:'skipped',actions:[]}
     const {text:originalText,...rest}=input
     // Forward and ordinary message APIs differ; every concrete action has its
     // own immutable outbox identity, so partial success is never batch-replayed.
-    const actions=[]
-    for(let index=0;index<segments.length;index++){const sent=await this.send({...rest,segments:[segments[index]],idempotency_key:(input.idempotency_key??randomUUID())+':'+index});actions.push(sent.action)}
+    const actions=[],key=input.idempotency_key??randomUUID()
+    for(let index=0;index<segments.length;index++){
+      try{
+        const sent=await this.send({...rest,segments:[segments[index]],idempotency_key:key+':'+index})
+        actions.push(sent.action)
+        if(short_reply_split&&sent.action.status!=='confirmed')return {status:sent.action.status,actions,complete:false}
+      }catch(error){
+        if(!short_reply_split)throw error
+        return {status:'unknown',actions,complete:false}
+      }
+    }
+    if(short_reply_split)return {status:'sent',actions,short_reply_split:true}
     return {status:actions.every(action=>action.status==='confirmed')?'sent':actions.some(action=>action.status==='unknown')?'unknown':'queued',actions}
   }
   async prepare(input,{approval='required',sharing_capability}={}){
@@ -567,6 +943,7 @@ export class NativeQQ {
   }
   async _dispatch(action_id){
     let action=this.outbox.get(action_id,{internal:true});if(!action||action.platform!=='qq'||action.status!=='queued')return action
+    if(this.connectionProvider!==this.provider()||action.target.conversation_id&&!this._currentChat(action.target.conversation_id)||this.provider()==='official'&&action.kind!=='qq.send')return action
     if(['qq.mute','qq.unmute'].includes(action.kind))return this.moderation.dispatch(action)
     if(!['qq.send','qq.profile','qq.recall'].includes(action.kind))throw new Error('未开放的原生QQ出站动作')
     const contact=action.kind==='qq.send'&&action.target.proactive_contact===true,cancelContact=error=>{
@@ -595,6 +972,10 @@ export class NativeQQ {
       const ref=chatOf(action.target.conversation_id),message=await this._nativeSegments(action.target.segments,0,action.target.conversation_id),forward=message.every(segment=>segment.type==='node')
       api=ref.kind==='group'?(forward?'send_group_forward_msg':'send_group_msg'):(forward?'send_private_forward_msg':'send_private_msg')
       params={[ref.kind==='group'?'group_id':'user_id']:ref.id,[forward?'messages':'message']:message}
+      if(this.connectionProvider==='official'&&action.source_evidence_id){
+        const source=this.memory.memory._rawEvidence(action.source_evidence_id)
+        if(source?.platform==='qq'&&source.direction==='in'&&source.conversation_id===action.target.conversation_id)params.reply_message_id=source.source_message_id
+      }
     }
     let contactProof
     if(contact)try{contactProof=await this._verifyProactiveContact(action.target.conversation_id)}catch(error){return cancelContact(error)}
@@ -602,7 +983,9 @@ export class NativeQQ {
     if(!leased.allowed)return leased.action
     let started=false
     try{
-      const frame=await (contactProof?.connection??this.connection).call(api,params,{mark_started:()=>{this.store.transaction(()=>{
+      const connection=contactProof?.connection??this.connection
+      const frame=await connection.call(api,params,{mark_started:()=>{this.store.transaction(()=>{
+        if(this.connection!==connection||this.connectionProvider!==this.provider())throw new Error('QQ连接已变化，未开始发送')
         if(contact){this._allowed(action.target.conversation_id,{proactive:true,proactive_contact:true});if(this.connection!==contactProof.connection||this.self_uid!==contactProof.self_uid||!this.connection.connected)throw proactiveContactDenied('QQ连接或账号发生变化，指定好友消息未发送')}
         const checked=this.before_send?.(this.outbox.get(action.id,{internal:true}));if(checked&&typeof checked.then==='function')throw new Error('发送闸必须同步完成，未开始网络发送');this._chargeWrite(action.target.origin??'proactive');this.outbox.markNetworkStarted(action.id,leased.lease_token)});started=true}})
       let server_id
@@ -627,9 +1010,10 @@ export class NativeQQ {
   async flush(){
     const actions=this.store.db.prepare("SELECT id FROM actions WHERE platform='qq' AND status='queued' AND kind IN ('qq.send','qq.profile','qq.recall','qq.mute','qq.unmute') ORDER BY created_at,rowid LIMIT 1000").all()
     for(const action of actions){try{await this.dispatch(action.id)}catch(error){this._log(error.message)}}
-    for(const binding of this._bindings().filter(row=>!row.value.retired))await this.drain(binding.value.conversation_id)
+    for(const binding of this._bindings().filter(row=>!row.value.retired&&this._currentChat(row.value.conversation_id)))await this.drain(binding.value.conversation_id)
   }
   async recall({action_id,idempotency_key}){
+    if(this.provider()==='official')throw new Error('官方QQ机器人未开放撤回操作')
     const original=this.outbox.get(action_id)
     if(!original||original.platform!=='qq'||original.kind!=='qq.send'||original.status!=='confirmed')throw new Error('只可撤回本服务已确认发出的消息')
     const prepared=this.outbox.prepare({platform:'qq',kind:'qq.recall',target:{conversation_id:original.target.conversation_id,message_id:original.receipt.server_id,origin:'reply'},body:'',idempotency_key:idempotency_key??'recall:'+action_id,approval:'authorized'})
@@ -637,6 +1021,7 @@ export class NativeQQ {
   }
   async profile(input){
     fields(input,['nickname','asset_ref','idempotency_key','mode'])
+    if(this.provider()==='official')throw new Error('请在腾讯开放平台修改机器人的昵称和头像')
     if(input.mode!==undefined&&!['dry','go'].includes(input.mode))throw new Error('资料操作mode必须为dry或go')
     if(!this.self_uid||this.account_mismatch)throw new Error('QQ登录账号尚未确认')
     const operation=input.nickname!==undefined?'set_qq_profile':'set_qq_avatar'

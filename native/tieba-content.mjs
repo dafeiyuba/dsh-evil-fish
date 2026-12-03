@@ -4,7 +4,18 @@ export class TiebaContentError extends Error{
 }
 
 export const TIEBA_EMOTICON_READ_PLACEHOLDER='[贴吧表情]'
+export const TIEBA_EMOTE_CHOICE_GUIDE='【表情选择】看自己这一次想表达什么，再决定要不要发、发哪个表情或表情包。不发也可以。历史回帖、引文和参考例句里的表情只用于理解语境，不沿用成习惯或签名。资料里的[贴吧表情]只是标记。'
 const protectedRanges=text=>[...text.matchAll(/```[\s\S]*?(?:```|$)|`[^`\r\n]*`|https?:\/\/[^\s<>"'`]+/g)].map(match=>[match.index,match.index+match[0].length])
+
+/** Reduce stylistic cues in model-only excerpts of previously sent replies. */
+export function projectTiebaHistoricalReplyText(text){
+  const ranges=protectedRanges(text)
+  const stylisticMarks=/\p{RGI_Emoji}+|(?<=[\p{Script=Han}”’」』）》】])——(?=[\p{Script=Han}“‘「『（《【])/gv
+  return text.replace(stylisticMarks,(match,offset)=>{
+    if(ranges.some(([start,end])=>offset<end&&offset+match.length>start))return match
+    return match==='——'?'，':TIEBA_EMOTICON_READ_PLACEHOLDER
+  })
+}
 const protocolPattern=()=>/image_emoticon\d*|\[贴吧(?:表情|图片|内容片段)(?:[:：][^\]\r\n]{0,80})?\]/gi
 const bareMarkers=text=>{const ranges=protectedRanges(text);return [...text.matchAll(protocolPattern())].filter(match=>!ranges.some(([start,end])=>match.index>=start&&match.index+match[0].length<=end))}
 const foreignFaceLabel=/^(?:s[ \t]*:[ \t]*[\p{L}\p{N}_~-]{1,24}(?:[ \t]*:[ \t]*[\p{L}\p{N}_~-]{1,32})?|表情[ \t]*:[ \t]*[\p{L}\p{N}_~-]{1,40})$/iu
@@ -21,6 +32,28 @@ export function normalizeTiebaReplyEmotes(body){
     if(ranges.some(([start,end])=>offset>=start&&offset+match.length<=end))return match
     return replyFaceFallbacks.get(faceLabel(half,full))??match
   })
+}
+
+export function formatTiebaParagraphs(body,{topic=false,limit=64000}={}){
+  if(body.length<(topic?100:140)||/[\r\n]/.test(body))return body
+  const ranges=protectedRanges(body),boundaries=[]
+  for(const match of body.matchAll(/[。！？!?]+[”’」』）》】]*(?=\s*[^、，。！？!?：；”’」』）》】\s])/gu)){
+    const end=match.index+match[0].length
+    if(end>=35&&body.length-end>=35&&!ranges.some(([start,finish])=>end>start&&end<=finish))boundaries.push(end)
+  }
+  const paragraphs=[]
+  let offset=0,remainingBreaks=Math.floor((limit-body.length)/2)
+  for(const end of boundaries){
+    if(remainingBreaks<=0)break
+    if(end-offset<(topic?75:95))continue
+    paragraphs.push(body.slice(offset,end))
+    offset=end;remainingBreaks--
+  }
+  if(!paragraphs.length&&remainingBreaks>0&&boundaries.length){
+    const middle=body.length/2,end=boundaries.reduce((best,next)=>Math.abs(next-middle)<Math.abs(best-middle)?next:best)
+    paragraphs.push(body.slice(0,end));offset=end
+  }
+  return paragraphs.length?[...paragraphs,body.slice(offset)].join('\n\n'):body
 }
 
 export function stripTiebaReplyPrefix(body,verifiedName){

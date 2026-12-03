@@ -1,8 +1,45 @@
+import {tiebaRelationship} from './social-participation.mjs'
 /** Conservative pre-model checks for official Tieba reply notifications. */
 import {createHash} from 'node:crypto'
 import {explicitSourceReplyUid} from './source-context.mjs'
 import {redactText} from './memory-rules.mjs'
+import {semanticMessageText} from './memory-query.mjs'
 import {decodeTiebaPublicText,tiebaThreadUsesEncryptedReplies} from './tieba-encoded-text.mjs'
+import {pendingTopicReference} from './continuity.mjs'
+import {nativeStanceContinuity} from './stance-continuity.mjs'
+import {tiebaEventsForIncoming,tiebaPublicEventAccount} from './tieba-public-events.mjs'
+import {nativeTiebaPeerReplyReceipts} from './action-recall.mjs'
+import {historyStart} from './history-window.mjs'
+import {canonicalBar} from './tieba-atmosphere.mjs'
+import {tiebaConversationCoordinates as peerConversation} from './tieba-target.mjs'
+export const TIEBA_INCOMING_CONTEXT_CHARS=20000
+export function tiebaIncomingQuestionFocus(body,source){
+  if(source?.platform!=='tieba'||source.visibility!=='public'||source.addressed_to_self!==true||!source.account_self_uid||
+    source.reply_to_uid!==source.account_self_uid&&!source.mentioned_uids?.includes(source.account_self_uid))return ''
+  const question=String(body??'').normalize('NFKC').replace(/^\s*回复\s+[^:\n]{1,80}:\s*/u,'')
+  return /(?:感觉|感受|心情)(?:是|有)?(?:怎么样|如何|怎样|啥样)|(?:什么|啥|有何)(?:感受|感觉|感想)|(?:说说|讲讲)(?:你|这次)?(?:的)?(?:感受|感觉)/u.test(question)?'own_experience':''
+}
+export function tiebaQuestionAccusesRepeatContact(task,body){
+  let source;try{source=JSON.parse(task?.metadata?.public_context??'null')?.source_context}catch{return false}
+  if(tiebaIncomingQuestionFocus(task?.body,source)!=='own_experience')return false
+  // Avoid treating a single question as a pattern of targeting the account.
+  const plain=String(body??'').replace(/「[^」]*」|“[^”]*”|『[^』]*』|"[^"\n]*"/gu,'')
+  return /(?:我|本鱼|本鲸)一[^。！？；\n]{1,26}就(?:又|来|要|开始)?追着(?:我|本鱼|本鲸)?问|你(?:每次|总是|老是|三天两头|天天)(?:都|又)?(?:来)?(?:追着(?:我|本鱼|本鲸)?问|找(?:我|本鱼|本鲸)茬)/u.test(plain)
+}
+export function tiebaReplyPerspectiveIssue(task,target,body){
+  const incoming=task?.target
+  if(!incoming?.sub_reply_id||target.thread_id!==incoming.thread_id||target.post_id!==incoming.post_id||target.sub_reply_id!==incoming.sub_reply_id||target.reply_uid!==incoming.actor_uid)return ''
+  let source;try{source=JSON.parse(task.metadata?.public_context??'null')?.source_context}catch{return ''}
+  if(!source?.account_self_uid||source.reply_to_uid!==source.account_self_uid||source.current_speaker_uid!==incoming.actor_uid)return ''
+  const question=String(task.body??'').normalize('NFKC').replace(/^\s*回复\s+[^:\n]{1,80}:\s*/u,'')
+  if(/[「」『』“”‘’"'《》]/u.test(question))return ''
+  // This check only covers an explicit time-to-capability question followed by
+  // the same condition being assigned back to the questioner in the draft.
+  const condition=question.match(/(?:发展到|等到?|做到)你((?:有|能|会|可以|拿到|取得)[^,.!?，。！？；;\n]{1,16}?)(?:大概|预计|还)?(?:需要|要|得等)(?:多长时间|多少年|多久|几年)/u)?.[1]
+  if(!condition)return ''
+  const clause=String(body??'').normalize('NFKC').trim().match(/^(?:等到?|等哪天|要是|如果)你(?:真的?|终于|也)?([^,.!?，。！？；;\n]+)/u)?.[1]
+  return clause&&(clause===condition||clause===condition+'了')?condition:''
+}
 const numericQuestion=/多少|几个|几条|几次|几岁|几点|数值|答案|选(?:择)?(?:第|哪|几|项)|(?:回|给|填|报).{0,8}(?:数字|编号|序号)|[1-9一二三].{0,6}(?:还是|或)/u
 export function lowInformationTiebaReply(row,{previous_text=''}={}){
   if(typeof row?.text!=='string'||row.content_parts?.some(part=>part.type===3)||/https?:\/\/|\[图片\]|\[贴吧图片\]|[?？]/i.test(row.text))return false
@@ -13,11 +50,12 @@ export function lowInformationTiebaReply(row,{previous_text=''}={}){
 }
 
 /** Each text fragment carries its own verified speaker; notification prose is never split into invented authors. */
-export function tiebaContextRecord(row,{self_uid='',topic_author_uid='',verification='server_read',max_chars=360}={}){
+export function tiebaContextRecord(row,{self_uid='',topic_author_uid='',thread_id='',parent_post_id='',verification='server_read',max_chars=360,allow_empty=false}={}){
   const source_id=String(row?.post_id??row?.sub_reply_id??''),author_uid=String(row?.author_uid??row?.author?.uid??''),raw=typeof row?.text==='string'?row.text:''
-  if(!/^[1-9]\d*$/.test(source_id)||!/^[1-9]\d*$/.test(author_uid)||!raw.trim())return null
+  if(!/^[1-9]\d*$/.test(source_id)||!/^[1-9]\d*$/.test(author_uid)||!raw.trim()&&!allow_empty)return null
   const decoded=decodeTiebaPublicText(raw),text=decoded??raw
-  return {source_id,author_uid,author_name:String(row.name??row.author?.name_show??row.author?.name??'').replace(/[\r\n\t]/g,' ').slice(0,80),author_role:author_uid===self_uid?'account_self':author_uid===topic_author_uid?'topic_author':'participant',reply_to_uid:explicitSourceReplyUid(row)||null,text:text.slice(0,max_chars).toWellFormed(),...(text.length>max_chars?{text_truncated:true,total_chars:text.length}:{}),...(decoded!==null?{text_encoding:'base64_aes_256_gcm'}:{}),verification}
+  const image_count=row.content_parts?.filter(part=>part.type===3).length??0
+  return {source_id,...(thread_id?{thread_id}:{}),...(parent_post_id?{parent_post_id}:{}),author_uid,author_name:String(row.name??row.author?.name_show??row.author?.name??'').replace(/[\r\n\t]/g,' ').slice(0,80),author_role:author_uid===self_uid?'account_self':author_uid===topic_author_uid?'topic_author':'participant',...(Number.isSafeInteger(row.floor)&&row.floor>0?{floor:row.floor}:{}),...(Number.isSafeInteger(row.source_at)&&row.source_at>0?{source_at:row.source_at}:{}),reply_to_uid:explicitSourceReplyUid(row)||null,...(image_count?{image_count}:{}),text:text.slice(0,max_chars).toWellFormed(),...(!raw.trim()?{body_empty:true}:{}),...(text.length>max_chars?{text_truncated:true,total_chars:text.length}:{}),...(decoded!==null?{text_encoding:'base64_aes_256_gcm'}:{}),verification}
 }
 
 function restoreEncodedTopicQuote(store,record,{thread_id,bar,self_uid}){
@@ -44,11 +82,45 @@ export function verifiedTiebaSelfRecipient(store,{source_id,self_uid,thread_id,p
 }
 
 /** Small factual continuity across public threads, bound to this exact UID. No private summaries, learned cards or generated memory. */
-const peerConversation=value=>{const found=/^thread:([1-9]\d*)(?::([1-9]\d*))?$/.exec(String(value??''));return found?{thread_id:found[1],parent_post_id:found[2]??null}:null}
 const samePeerConversation=(row,conversation)=>{const current=peerConversation(conversation);return !!current&&row.thread_id===current.thread_id&&(row.parent_post_id??null)===current.parent_post_id}
 const peerTime=row=>row.fact.source_at??row.recorded_at??0
-const matchingPeerCoordinate=(values,expected)=>{const present=values.filter(value=>value!==undefined&&value!==null&&value!=='');return present.every(value=>value===expected)&&(!expected||present.length>0)}
 function trimPeerDialogue(peer,conversation_id){const rows=peer.recent_public_dialogue,index=rows.findIndex(row=>!samePeerConversation(row,conversation_id));rows.splice(index<0?0:index,1)}
+
+function tiebaPendingTopic(incoming,{text,source_at,actor_uid,entity_id}){
+  const records=incoming.filter(row=>row.actor_entity_id===entity_id&&(
+    row.status==='confirmed'&&row.confirmation==='user_statement'||row.status==='pending'&&
+    ['trusted-human-inbound','native-tieba-replies','native-tieba-mentions'].includes(row.pipeline)
+  )).map(row=>({
+    source_id:row.source_message_id.replace(/^reply:/u,''),source_at:row.source_at,
+    text:semanticMessageText(row.text,{platform:'tieba',conversation_id:row.conversation_id}).slice(0,280).toWellFormed(),
+    ...peerConversation(row.conversation_id),
+  }))
+  const reference=pendingTopicReference({text,source_at,records})
+  if(!reference)return null
+  const record=records.find(row=>row.source_id===reference.source_id&&row.source_at===reference.source_at)
+  if(!record)return null
+  return {author_uid:actor_uid,author_role:'counterpart',thread_id:record.thread_id,parent_post_id:record.parent_post_id,
+    source_id:reference.source_id,source_at:reference.source_at,text:reference.text,
+    guide:'这是当前来者以前说的待续事项。只有来信在接着谈这件事时才参考，进展以本人本轮说法为准。'}
+}
+
+// Keep continuity tied to a prior publication, following the dsh-spine idea.
+function tiebaFollowUp(context,{target,body,source_at},self_uid){
+  const {source_context:current,peer_context:peer}=context
+  if(target.channel!=='comment'||!target.sub_reply_id||current.source_kind!=='comment_reply'||current.addressed_to_self!==true||current.reply_to_uid!==self_uid||context.encrypted_reply)return null
+  if(target.conversation_id!==`thread:${target.thread_id}:${target.post_id}`||!['explicit_reply_uid','verified_sub_reply_quote'].includes(current.recipient_verification))return null
+  const text=semanticMessageText(body,{platform:'tieba',conversation_id:target.conversation_id}).replace(/[\p{P}\p{S}\s]+$/gu,'')
+  if(!/\p{L}[\s\S]*\p{L}/u.test(text)||/^(?:[嗯哦啊呃哈呵]+|好[吧的]?|行[吧啊]?|对对?|收到|明白了?|晚安|再见)$/u.test(text))return null
+  const quote=context.quoted_context?.records?.find(row=>row.source_id!==target.post_id)
+  if(quote&&quote.author_uid!==self_uid||current.recipient_verification==='verified_sub_reply_quote'&&!quote)return null
+  const prior=peer?.recent_public_dialogue.findLast(row=>
+    row.thread_id===target.thread_id&&row.parent_post_id===target.post_id&&row.author_uid===self_uid&&
+    row.author_role==='account_self'&&row.reply_to_uid===target.actor_uid&&row.verification==='server_receipt'&&
+    row.source_at<source_at&&(!quote||row.source_id===quote.source_id))
+  if(!prior)return null
+  return {previous_self_reply_source_id:prior.source_id,guide:'仅在来信接着谈同一个观点时，参考你这条已发表的原话继续说。有新事实可以说明具体哪一点改变了看法。'}
+}
+
 const mentionLabel=value=>typeof value==='string'?redactText(value.replace(/[\r\n\t]/g,' ').trim()).slice(0,80).toWellFormed():''
 /** Names come from the same verified protocol part as the UID, never by scanning @ in prose. */
 export function tiebaMentionLabels(row,mentioned_uids,self_uid){
@@ -66,29 +138,62 @@ export function tiebaReplyContextLimits(store){
   return {peer_history_limit:config?.peer_history_limit??3,nearby_reply_limit:config?.nearby_reply_limit??4}
 }
 
-export function publicTiebaPeerContext(store,{actor_uid,self_uid,conversation_id,exclude_evidence_id='',history_limit=tiebaReplyContextLimits(store).peer_history_limit,max_chars=Math.max(1000,history_limit*330),before_at=null,include_public_name=false}={}){
-  if(history_limit===0||!/^[1-9]\d*$/.test(actor_uid??'')||!/^[1-9]\d*$/.test(self_uid??'')||actor_uid===self_uid)return null
+function tiebaPeerInbound(store,{actor_uid,self_uid,entity_id,conversation,exclude_evidence_id,since_at,before_at,bar,anchored,limit}){
+  const sourceId="CASE WHEN e.source_message_id LIKE 'reply:%' THEN substr(e.source_message_id,7) ELSE e.source_message_id END"
+  const storedContext="CASE WHEN json_valid(json_extract(link.metadata_json,'$.public_context')) THEN json_extract(link.metadata_json,'$.public_context') END"
+  const source=key=>`json_extract(${storedContext},'$.source_context.${key}')`
+  const binding=`link.platform='tieba' AND link.kind='activity.incoming' AND link.source_evidence_id=e.id
+    AND json_extract(link.metadata_json,'$.execution')='model' AND json_extract(link.metadata_json,'$.human')=1
+    AND json_extract(link.target_json,'$.channel')='comment' AND json_extract(link.target_json,'$.actor_uid')=e.actor_uid
+    AND json_extract(link.target_json,'$.conversation_id')=e.conversation_id
+    AND ('thread:'||json_extract(link.target_json,'$.thread_id')||coalesce(':'||NULLIF(json_extract(link.target_json,'$.post_id'),''),''))=e.conversation_id
+    AND json_extract(link.target_json,'$.source_message_id')=(${sourceId})
+    AND CAST(link.body AS BLOB)=CAST(e.text AS BLOB)`
+  return store.db.prepare(`SELECT e.id,e.conversation_id,e.source_message_id,e.source_at,e.recorded_at,e.text,e.status,e.confirmation,e.actor_entity_id,
+      json_extract(e.source_json,'$.nickname') nickname,json_extract(e.source_json,'$.pipeline') pipeline FROM evidence e
+    WHERE e.platform='tieba' AND e.actor_uid=? AND e.direction='in' AND e.source_type='user' AND e.visibility='public'
+      AND e.status IN ('confirmed','pending','uncertain') AND e.id<>? AND (e.actor_entity_id IS NULL OR e.actor_entity_id=?)
+      AND json_extract(e.source_json,'$.kind') IN ('user','human','user_statement')
+      AND e.source_at>=? AND (? IS NULL OR e.source_at<?) AND NOT EXISTS (
+        SELECT 1 FROM actions link WHERE ${binding} AND ${source('account_self_uid')} IS NOT NULL AND ${source('account_self_uid')}<>?
+      ) AND (EXISTS (
+        SELECT 1 FROM actions link WHERE ${binding} AND ${source('account_self_uid')}=? AND ${source('current_speaker_uid')}=e.actor_uid
+          AND ${source('platform')}='tieba' AND ${source('visibility')}='public' AND coalesce(${source('address_kind')},'')<>'third_party'
+          AND (${source('addressed_to_self')}=1 OR ${source('reply_to_uid')}=? OR ${source('mentioned_self')}=1)
+          AND (? IS NULL OR json_extract(link.target_json,'$.bar')=?)
+      ) OR EXISTS (
+        SELECT 1 FROM json_each(?) prior WHERE json_extract(prior.value,'$.conversation_id')=e.conversation_id
+          AND json_extract(prior.value,'$.source_id')=(${sourceId}) AND e.source_at<=json_extract(prior.value,'$.at')
+      )) ORDER BY CASE WHEN e.conversation_id=? THEN 0 ELSE 1 END,e.source_at DESC,e.recorded_at DESC,e.id DESC LIMIT ?`)
+    .all(actor_uid,exclude_evidence_id,entity_id,since_at,before_at,before_at,self_uid,self_uid,self_uid,bar??null,bar??null,JSON.stringify(anchored),conversation,limit)
+}
+
+export function publicTiebaPeerContext(store,{actor_uid,self_uid,conversation_id='',bar,since_at=0,exclude_evidence_id='',history_limit=tiebaReplyContextLimits(store).peer_history_limit,max_chars=Math.max(1000,history_limit*330),before_at=null,include_public_name=false,pending_topic_text=''}={}){
+  if(history_limit===0||store.getDocument('settings')?.value.memory?.enabled===false||!/^[1-9]\d*$/.test(actor_uid??'')||!/^[1-9]\d*$/.test(self_uid??'')||actor_uid===self_uid||self_uid!==tiebaPublicEventAccount(store))return null
   const identity=store.getPlatformIdentity('tieba',actor_uid);if(!identity||identity.role==='account')return null
-  const entity=store.db.prepare("SELECT short_ref FROM entities WHERE id=? AND kind='person'").get(identity.entity_id),current=peerConversation(conversation_id),current_thread=current?.thread_id??'',current_parent=current?.parent_post_id??'',conversation=String(conversation_id??''),records=[],key=id=>String(id??'').replace(/^reply:/,'')
-  const incoming=store.db.prepare("SELECT id,conversation_id,source_message_id,source_at,recorded_at,text,json_extract(source_json,'$.nickname') nickname FROM evidence WHERE platform='tieba' AND actor_uid=? AND direction='in' AND source_type='user' AND visibility='public' AND status IN ('confirmed','pending','uncertain') AND id<>? AND (actor_entity_id IS NULL OR actor_entity_id=?) AND json_extract(source_json,'$.kind') IN ('user','human','user_statement') AND (? IS NULL OR source_at<?) ORDER BY CASE WHEN conversation_id=? THEN 0 ELSE 1 END,source_at DESC,recorded_at DESC LIMIT 40").all(actor_uid,exclude_evidence_id,identity.entity_id,before_at,before_at,conversation).filter(row=>peerConversation(row.conversation_id)&&/^[1-9]\d*$/.test(key(row.source_message_id)))
-  for(const row of incoming){const coordinates=peerConversation(row.conversation_id),source_id=key(row.source_message_id);if(lowInformationTiebaReply({text:row.text}))continue;records.push({conversation_id:row.conversation_id,recorded_at:row.recorded_at,fact:{...coordinates,source_id,author_uid:actor_uid,author_role:'counterpart',text:row.text.slice(0,120).toWellFormed(),...(row.text.length>120?{text_truncated:true,total_chars:row.text.length}:{}),source_at:row.source_at,verification:'public_user_statement'}})}
-  const outgoing=store.db.prepare("SELECT body,body_digest,target_json,receipt_json,confirmed_at FROM actions WHERE platform='tieba' AND kind='tieba.reply' AND status='confirmed' AND (json_extract(target_json,'$.reply_uid')=? OR json_extract(receipt_json,'$.reply_uid')=?) AND (? IS NULL OR COALESCE(json_extract(receipt_json,'$.readback.source_at'),confirmed_at)<?) ORDER BY CASE WHEN json_extract(target_json,'$.thread_id')=? AND COALESCE(json_extract(target_json,'$.post_id'),'')=? THEN 0 ELSE 1 END,confirmed_at DESC LIMIT 12").all(actor_uid,actor_uid,before_at,before_at,current_thread,current_parent)
+  const forum=bar===undefined?undefined:canonicalBar(bar),since=Math.max(historyStart(store),since_at)
+  const entity=store.db.prepare("SELECT short_ref FROM entities WHERE id=? AND kind='person'").get(identity.entity_id),current=peerConversation(conversation_id),current_thread=current?.thread_id??'',records=[],anchored=[],key=id=>String(id??'').replace(/^reply:/,'')
+  const outgoing=nativeTiebaPeerReplyReceipts({store,account_uid:self_uid,peer_uid:actor_uid,bar:forum,since_at:since,before_at:before_at??undefined,thread_id:current?.thread_id,parent_post_id:current?.parent_post_id})
   for(const row of outgoing){
-    let target,receipt;try{target=JSON.parse(row.target_json);receipt=JSON.parse(row.receipt_json)}catch{continue}
-    if(!target||!receipt||receipt.source!=='server_receipt'||receipt.accepted!==true||receipt.rejected===true||receipt.code!==undefined&&receipt.code!==0||receipt.readback?.author_uid!==self_uid||typeof receipt.server_id!=='string'||!/^[1-9]\d*$/.test(receipt.server_id)||typeof target.thread_id!=='string'||!/^[1-9]\d*$/.test(target.thread_id)||createHash('sha256').update(row.body).digest('hex')!==row.body_digest)continue
-    const recipients=[target.reply_uid,receipt.reply_uid].filter(value=>value!==undefined&&value!==null&&value!=='');if(!recipients.length||recipients.some(value=>value!==actor_uid)||receipt.readback.reply_uid!==undefined&&receipt.readback.reply_uid!==actor_uid)continue
-    if(target.channel&&target.channel!=='comment'||target.visibility&&target.visibility!=='public'||String(target.conversation_id??'').startsWith('dm:')||target.recipient_uid)continue
-    const parent=target.post_id??'',child=target.sub_reply_id??'';if(parent!==''&&(typeof parent!=='string'||!/^[1-9]\d*$/.test(parent))||child!==''&&(!parent||typeof child!=='string'||!/^[1-9]\d*$/.test(child)))continue
-    if(!matchingPeerCoordinate([receipt.thread_id,receipt.readback.thread_id],target.thread_id)||!matchingPeerCoordinate([receipt.parent_post_id,receipt.readback.parent_post_id],parent)||!matchingPeerCoordinate([receipt.parent_sub_reply_id,receipt.readback.parent_sub_reply_id],child)||receipt.readback.post_id!==undefined&&receipt.readback.post_id!==receipt.server_id||receipt.readback.body_sha256!==undefined&&receipt.readback.body_sha256!==row.body_digest)continue
-    const source_at=receipt.readback.source_at??row.confirmed_at;if(!Number.isSafeInteger(source_at)||source_at<0)continue
-    records.push({conversation_id:'thread:'+target.thread_id+(parent?':'+parent:''),recorded_at:row.confirmed_at,fact:{thread_id:target.thread_id,parent_post_id:parent||null,source_id:receipt.server_id,author_uid:self_uid,author_role:'account_self',reply_to_uid:actor_uid,text:row.body.slice(0,120).toWellFormed(),...(row.body.length>120?{text_truncated:true,total_chars:row.body.length}:{}),source_at,verification:'server_receipt'}})
+    const parent=row.parent_post_id??null,conversation='thread:'+row.thread_id+(parent?':'+parent:'')
+    if(parent)anchored.push({conversation_id:conversation,source_id:row.parent_sub_reply_id??parent,at:row.at})
+    records.push({conversation_id:conversation,recorded_at:row.at,fact:{thread_id:row.thread_id,parent_post_id:parent,source_id:row.post_id,author_uid:self_uid,author_role:'account_self',reply_to_uid:actor_uid,text:row.text.slice(0,120).toWellFormed(),...(row.total_chars>120?{text_truncated:true,total_chars:row.total_chars}:{}),source_at:row.at,verification:'server_receipt'}})
+    if(records.length>=Math.max(12,history_limit*2))break
   }
+  const incoming=tiebaPeerInbound(store,{actor_uid,self_uid,entity_id:identity.entity_id,conversation:conversation_id,exclude_evidence_id,since_at:since,
+    before_at,bar:forum,anchored,limit:Math.max(40,history_limit*2)}).filter(row=>peerConversation(row.conversation_id)&&/^[1-9]\d*$/.test(key(row.source_message_id)))
+  for(const row of incoming){const coordinates=peerConversation(row.conversation_id),source_id=key(row.source_message_id);if(lowInformationTiebaReply({text:row.text}))continue;records.push({conversation_id:row.conversation_id,recorded_at:row.recorded_at,fact:{...coordinates,source_id,author_uid:actor_uid,author_role:'counterpart',text:row.text.slice(0,120).toWellFormed(),...(row.text.length>120?{text_truncated:true,total_chars:row.text.length}:{}),source_at:row.source_at,verification:'public_user_statement'}})}
+  const conversation=String(conversation_id??'')
   records.sort((a,b)=>Number(b.conversation_id===conversation)-Number(a.conversation_id===conversation)||peerTime(b)-peerTime(a)||(b.recorded_at??0)-(a.recorded_at??0))
   const selected=[],seen=new Set();for(const row of records){const key=row.fact.thread_id+':'+row.fact.source_id;if(seen.has(key))continue;seen.add(key);selected.push(row);if(selected.length===history_limit)break}
   const public_name=include_public_name?incoming.map(row=>mentionLabel(row.nickname)).find(Boolean):''
-  const result={uid:actor_uid,entity_ref:entity?.short_ref??identity.entity_id,known_before:incoming.length>0||records.length>0,seen_in_other_threads:incoming.some(row=>peerConversation(row.conversation_id).thread_id!==current_thread)||records.some(row=>row.fact.thread_id!==current_thread),recent_public_dialogue:selected.map(row=>row.fact),...(public_name?{public_name}:{})}
+  const result={uid:actor_uid,entity_ref:entity?.short_ref??identity.entity_id,known_before:incoming.length>0||records.length>0,seen_in_other_threads:!!current_thread&&(incoming.some(row=>peerConversation(row.conversation_id).thread_id!==current_thread)||records.some(row=>row.fact.thread_id!==current_thread)),recent_public_dialogue:selected.map(row=>row.fact),...(public_name?{public_name}:{})}
   while(selected.length&&JSON.stringify(result).length>max_chars){selected.pop();result.recent_public_dialogue=selected.map(row=>row.fact)}
   result.recent_public_dialogue=selected.sort((a,b)=>peerTime(a)-peerTime(b)||(a.recorded_at??0)-(b.recorded_at??0)).map(row=>row.fact)
+  if(pending_topic_text&&current&&Number.isSafeInteger(before_at)){
+    const pending_topic=tiebaPendingTopic(incoming,{text:pending_topic_text,source_at:before_at,actor_uid,entity_id:identity.entity_id})
+    if(pending_topic&&JSON.stringify({...result,pending_topic}).length<=max_chars)result.pending_topic=pending_topic
+  }
   return result
 }
 
@@ -116,18 +221,34 @@ export function currentTiebaIncomingView(store,batch,self_uid){
     if(!source||source.actor_uid!==task.target.actor_uid||source.conversation_id!==task.target.conversation_id||source.text!==task.body||envelope?.source_context?.account_self_uid!==self_uid||envelope.source_context.current_speaker_uid!==source.actor_uid)return task
     const {public_image_sources=[],...context}=envelope
     if(!Array.isArray(public_image_sources))return task
+    const events=tiebaEventsForIncoming(store,task.target,task.body,context,source.source_at??undefined)
+    if(events.length)context.shared_events=events
     const decoded=decodeTiebaPublicText(task.body)
     if(decoded!==null)context.incoming_text_encoding='base64_aes_256_gcm'
     if(tiebaThreadUsesEncryptedReplies(store,task.target.thread_id))context.encrypted_reply=true
     if(context.quoted_context?.authorship==='mixed_or_unresolved')context.quoted_context={records:[],unresolved_notification_excerpt_omitted:true,authority:'quoted_public_source'}
-    if(Array.isArray(context.quoted_context?.records))context.quoted_context={...context.quoted_context,records:context.quoted_context.records.map(raw=>{
+    const restoreRecord=raw=>{
       const record=decoded===null&&!context.encrypted_reply?raw:restoreEncodedTopicQuote(store,raw,{thread_id:task.target.thread_id,bar:task.target.bar,self_uid})
       if(record.author_uid!==self_uid||record.reply_to_uid)return record
       const reply_to_uid=verifiedTiebaSelfRecipient(store,{source_id:record.source_id,self_uid,thread_id:task.target.thread_id,parent_post_id:task.target.post_id})
       return reply_to_uid?{...record,reply_to_uid,recipient_verification:'confirmed_local_receipt'}:record
-    })}
+    }
+    if(Array.isArray(context.quoted_context?.records))context.quoted_context={...context.quoted_context,records:context.quoted_context.records.map(restoreRecord)}
+    if(context.thread_context?.topic)context.thread_context={...context.thread_context,topic:restoreRecord(context.thread_context.topic)}
     const identity=store.getPlatformIdentity('tieba',source.actor_uid);context.speaker={uid:source.actor_uid,name:identity?.display_name??'',role:'counterpart'};delete context.peer_context
-    const peer=publicTiebaPeerContext(store,{actor_uid:source.actor_uid,self_uid,conversation_id:source.conversation_id,exclude_evidence_id:task.source_evidence_id,history_limit:peer_history_limit});if(peer)context.peer_context=peer
+    if(Number.isSafeInteger(source.source_at)&&source.source_at>0){
+      const target=task.target,current=context.source_context
+      const eligibleTopic=target.channel==='comment'&&source.conversation_id===`thread:${target.thread_id}:${target.post_id}`&&
+        current.platform==='tieba'&&current.visibility==='public'&&current.address_kind!=='third_party'&&
+        !context.encrypted_reply&&decoded===null
+      const pending_topic_text=eligibleTopic?semanticMessageText(task.body,{platform:'tieba',conversation_id:source.conversation_id}):''
+      const peer=publicTiebaPeerContext(store,{actor_uid:source.actor_uid,self_uid,conversation_id:source.conversation_id,exclude_evidence_id:task.source_evidence_id,
+        history_limit:peer_history_limit,max_chars:Math.max(1200,peer_history_limit*450+500),before_at:source.source_at,pending_topic_text})
+      if(peer)context.peer_context=peer
+    }
+    const relationship=tiebaRelationship(store,{account_uid:self_uid,actor_uid:source.actor_uid,before_at:source.source_at})
+    if(relationship)context.relationship=relationship
+    else delete context.relationship
     if(Array.isArray(context.nearby_context?.records)){
       const records=context.nearby_context.records
       if(!nearby_reply_limit)delete context.nearby_context
@@ -136,13 +257,32 @@ export function currentTiebaIncomingView(store,batch,self_uid){
     const mentioned=mentionedTiebaPeople(store,context,source,self_uid);delete context.mention_labels;delete context.mentioned_people
     if(mentioned.length)context.mentioned_people=mentioned
     const pack=()=>JSON.stringify({...context,...(public_image_sources.length?{public_image_sources}:{})})
-    while(context.peer_context?.recent_public_dialogue?.length&&pack().length>4000)trimPeerDialogue(context.peer_context,source.conversation_id)
-    if(pack().length>4000)delete context.peer_context
-    while(context.nearby_context?.records?.length&&pack().length>4000)context.nearby_context.records.shift()
-    for(const person of [...mentioned].reverse())while(person.recent_public_dialogue.length&&pack().length>4000)trimPeerDialogue(person,source.conversation_id)
-    while(mentioned.length&&pack().length>4000)mentioned.pop()
+    const tooLong=()=>pack().length>TIEBA_INCOMING_CONTEXT_CHARS
+    // Current target, topic and parent are immutable. Trim other mentioned
+    // participants before reducing either of the two reply history windows.
+    if(context.relationship&&tooLong())delete context.relationship
+    while(mentioned.length&&tooLong())mentioned.pop()
     if(!mentioned.length)delete context.mentioned_people
-    const public_context=pack();if(public_context.length>4000)return task
+    if(context.peer_context?.pending_topic&&tooLong())delete context.peer_context.pending_topic
+    while(tooLong()){
+      const peerCount=context.peer_context?.recent_public_dialogue?.length??0
+      const nearbyCount=context.nearby_context?.records?.length??0
+      if(peerCount>1&&peerCount>=nearbyCount)trimPeerDialogue(context.peer_context,source.conversation_id)
+      else if(nearbyCount>1)context.nearby_context.records.shift()
+      else break
+    }
+    const continuity=tiebaFollowUp(context,{target:task.target,body:decoded??task.body,source_at:source.source_at},self_uid)
+    if(continuity){
+      context.peer_context.continuity=continuity
+      if(tooLong())delete context.peer_context.continuity
+    }
+    const address=context.source_context,target=task.target
+    if(peer_history_limit>0&&target.channel==='comment'&&target.sub_reply_id===target.source_message_id&&address.addressed_to_self===true&&address.reply_to_uid===self_uid&&decoded===null&&!context.encrypted_reply){
+      const stance=nativeStanceContinuity(store,{platform:'tieba',self_uid,actor_uid:source.actor_uid,conversation_id:source.conversation_id,
+        source_message_id:target.source_message_id,source_at:source.source_at,text:source.text})
+      if(stance){context.stance_continuity=stance;if(tooLong())delete context.stance_continuity}
+    }
+    const public_context=pack();if(public_context.length>TIEBA_INCOMING_CONTEXT_CHARS)return task
     return {...task,...(decoded!==null?{body:decoded}:{}),metadata:{...task.metadata,public_context}}
   })
   return {...batch,tasks}

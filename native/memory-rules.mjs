@@ -156,12 +156,13 @@ export function canonicalEvidenceRank(row) {
   return 0
 }
 export function contextOf(value = {}) {
-  fields(value,['platform','conversation_id','owner_authorized','include_secret','allow_global_summary','actor_uid','actor_entity_id'],'trusted context')
+  fields(value,['platform','conversation_id','owner_authorized','include_secret','allow_global_summary','actor_uid','actor_entity_id','history_since'],'trusted context')
   const context = {...value}
   if (context.platform!==undefined) platformName(context.platform)
   if (context.conversation_id!==undefined) uid(context.conversation_id,'conversation_id')
   if (context.actor_uid!==undefined) uid(context.actor_uid)
   if (context.actor_entity_id!==undefined) identifier(context.actor_entity_id,'actor_entity_id')
+  if (context.history_since!==undefined) timestamp(context.history_since,'history_since')
   for (const key of ['owner_authorized','include_secret','allow_global_summary']) if (context[key]!==undefined && typeof context[key]!=='boolean') throw new Error(key+'必须为布尔值')
   return context
 }

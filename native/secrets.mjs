@@ -27,9 +27,10 @@ function dataOf(value,service,purpose){
     for(const item of value.arguments??[])text(item,65536)
     if(value.http_headers!==undefined){if(!Array.isArray(value.http_headers)||value.http_headers.length>200)throw error();for(const row of value.http_headers){object(row,['name','value']);tokenName(row.name);text(row.value,65536)}}
   }else if(purpose==='account_authentication'){
-    const fields=service==='qq'?['access_token']:service==='bilibili'?['sessdata','bili_jct','buvid3']:['cookie_header','cookies']
+    const fields=service==='qq'?['access_token','app_secret']:service==='bilibili'?['sessdata','bili_jct','buvid3']:['cookie_header','cookies']
     object(value,fields)
     if(!Object.keys(value).length)throw error()
+    if(service==='qq'&&Object.keys(value).length!==1)throw error()
     for(const field of fields.filter(key=>key!=='cookies'))if(value[field]!==undefined)text(value[field],field==='cookie_header'?262144:65536)
     if(value.cookies!==undefined){
       if(!Array.isArray(value.cookies)||value.cookies.length>5000)throw error()

@@ -4,7 +4,7 @@
 import {TiebaError,tiebaId,decodeHtml,encodeSubRequest,parseSubPage} from './tieba-http.mjs'
 import {tiebaBarRepliesIgnored,tiebaReplyPaused,tiebaThreadReplyPaused} from './tieba-target.mjs'
 import {packTiebaIncomingImageContext} from './tieba-vision.mjs'
-import {tiebaContextRecord} from './tieba-incoming.mjs'
+import {tiebaContextRecord,TIEBA_INCOMING_CONTEXT_CHARS} from './tieba-incoming.mjs'
 import {redactText} from './memory-rules.mjs'
 const DAY=86400000
 const content=(html,css)=>decodeHtml(new RegExp('<(?:span|div)\\b[^>]*class=["\'][^"\']*\\b'+css+'\\b[^"\']*["\'][^>]*>([\\s\\S]*?)<\\/(?:span|div)>','i').exec(html)?.[1]??'').trim()
@@ -55,12 +55,15 @@ export class NativeTiebaMentions{
    if(page.thread_id!==row.thread_id||page.forum_id!==row.forum_id)throw new TiebaError('艾特所属主题或贴吧未通过核验','target_not_resolved')
    const roots=page.posts.filter(post=>post.floor===1)
    if(roots.length!==1)throw new TiebaError('帖子首楼尚未唯一定位，暂不判断艾特来信','target_not_resolved')
-   const root=roots[0],record=tiebaContextRecord(root,{self_uid,topic_author_uid:root.author_uid,max_chars:800})
+   const root=roots[0],record=tiebaContextRecord(root,{self_uid,topic_author_uid:root.author_uid,thread_id:row.thread_id,max_chars:1200})
    if(!record)throw new TiebaError('帖子首楼作者或正文不可核验，暂不判断艾特来信','target_not_resolved')
-   topic={record,source_at:root.source_at};cache.set(key,topic)
+   const title=redactText(String(page.thread_title??'').slice(0,200).toWellFormed())
+   const images=this.service.imageSources(root,{thread_id:row.thread_id}).map(image=>({...image,source_role:'topic'}))
+   topic={record,title,images,source_at:root.source_at};cache.set(key,topic)
   }
   if(Number.isSafeInteger(topic.source_at)&&topic.source_at>0&&topic.source_at>row.source_at)throw new TiebaError('帖子首楼时间晚于来信，暂不判断艾特来信','target_not_resolved')
-  return {thread_id:row.thread_id,title_preview:redactText(String(row.title??'').slice(0,200).toWellFormed()),title_source:'official_notification_preview',topic:topic.record,authority:'quoted_public_source'}
+  const title_preview=redactText(String(row.title??'').slice(0,200).toWellFormed())
+  return {context:{thread_id:row.thread_id,...(topic.title?{title:topic.title,title_source:'server_read'}:{title_preview,title_source:'official_notification_preview'}),topic:topic.record,authority:'quoted_public_source'},images:topic.images}
  }
  async seed(){return this.poll({force:true,seed_only:true})}
  async poll({force=false,seed_only=false}={}){if(this.flight)return this.flight;this.flight=this._poll({force,seed_only});try{const result=await this.flight;this.health={...result,checked_at:this.service._now()};return result}catch(error){this.health={polled:false,queued:0,unresolved:1,reason:error.code??'check_failed',checked_at:this.service._now()};throw error}finally{this.flight=null}}
@@ -78,18 +81,17 @@ export class NativeTiebaMentions{
     s._assertRun();if(seen.has(preview.reply_id))continue
     if(tiebaBarRepliesIgnored(s._settings().config,preview.bar)){seen.add(preview.reply_id);already_handled++;continue}
     if(before(preview)||s.replies.existing(preview)||this.store.db.prepare("SELECT id FROM actions WHERE platform='tieba' AND kind='activity.incoming' AND json_extract(metadata_json,'$.execution')='model' AND json_extract(target_json,'$.thread_id')=? AND json_extract(target_json,'$.source_message_id')=? LIMIT 1").get(preview.thread_id,preview.reply_id)){seen.add(preview.reply_id);already_handled++;continue}
-    try{const row=await this.locate(preview,cred);s._assertRun();if(row.source_at<state.value.watermark_at||row.actor.uid===account.uid){seen.add(row.reply_id);already_handled++;continue}const{target,source_context,mention_labels,public_image_sources,speaker,quoted_context,nearby_context}=await s.replies.resolve(row,cred,{self_uid:account.uid});s._assertRun();if(!source_context.mentioned_self){if(source_context.address_kind==='third_party'){seen.add(row.reply_id);already_handled++;continue}throw new TiebaError('原楼没有核实提及当前账号UID','target_not_resolved')}
+    try{const row=await this.locate(preview,cred);s._assertRun();if(row.source_at<state.value.watermark_at||row.actor.uid===account.uid){seen.add(row.reply_id);already_handled++;continue}const{target,source_context,mention_labels,public_image_sources,speaker,quoted_context,nearby_context}=await s.replies.resolve(row,cred,{self_uid:account.uid,readTopic:false});s._assertRun();if(!source_context.mentioned_self){if(source_context.address_kind==='third_party'){seen.add(row.reply_id);already_handled++;continue}throw new TiebaError('原楼没有核实提及当前账号UID','target_not_resolved')}
      if(tiebaThreadReplyPaused(s._settings().config,row.thread_id,s._now(),row.source_at,{unknown_source_blocks:true})||tiebaReplyPaused(s._settings().config,row.actor.uid,s._now(),row.source_at)||s.participation?.paused({platform:'tieba',actor_uid:row.actor.uid,conversation_id:'thread:'+row.thread_id+':'+target.post_id,source_at:row.source_at,source_message_id:row.reply_id})){seen.add(row.reply_id);already_handled++;continue}
-     const thread_context=await this.topicContext(row,cred,account.uid,topics);s._assertRun()
+     const {context:thread_context,images:topicImages}=await this.topicContext(row,cred,account.uid,topics);s._assertRun()
      if(tiebaBarRepliesIgnored(s._settings().config,target.bar)){seen.add(row.reply_id);already_handled++;continue}
      if(tiebaThreadReplyPaused(s._settings().config,row.thread_id,s._now(),row.source_at,{unknown_source_blocks:true})||tiebaReplyPaused(s._settings().config,row.actor.uid,s._now(),row.source_at)||s.participation?.paused({platform:'tieba',actor_uid:row.actor.uid,conversation_id:'thread:'+row.thread_id+':'+target.post_id,source_at:row.source_at,source_message_id:row.reply_id})){seen.add(row.reply_id);already_handled++;continue}
      if(this.accountKey()!==state.value.account_key||s._settings().value.credential_ref!==cred.secret_ref)throw new TiebaError('艾特监测账号已变化','account_changed')
      const conversation_id='thread:'+row.thread_id+':'+target.post_id;s._rememberForum(row.thread_id,row.bar);observed++
      const evidence=s.memoryRuntime?.ingestHumanMessage?await s.memoryRuntime.ingestHumanMessage({platform:'tieba',conversation_id,actor_uid:row.actor.uid,display_name:row.actor.name,text:row.text,source_message_id:'reply:'+row.reply_id,source_at:row.source_at,visibility:'public'}):s.replies.memory.recordEvidence({platform:'tieba',conversation_id,actor_uid:row.actor.uid,direction:'in',kind:'message',text:row.text,source_message_id:'reply:'+row.reply_id,source_at:row.source_at,source_type:'user',visibility:'public',source:{kind:'user',explicit:false,pipeline:'native-tieba-mentions'}})
      const context={source_context:{...source_context,topic_author_uid:thread_context.topic.author_uid},...(mention_labels?.length?{mention_labels}:{}),...(speaker?{speaker:{...speaker,name_verification:'notification_preview'}}:{}),thread_context,...(quoted_context?{quoted_context}:{}),...(nearby_context?.records.length?{nearby_context}:{}),notification_kind:'mention'}
-     while(nearby_context?.records.length&&JSON.stringify(context).length>3900)nearby_context.records.shift()
-     let packed=packTiebaIncomingImageContext(context,public_image_sources)
-     while(nearby_context?.records.length&&JSON.parse(packed).public_images_omitted){nearby_context.records.shift();packed=packTiebaIncomingImageContext(context,public_image_sources)}
+     const included=new Set(public_image_sources.map(source=>source.source_message_id))
+     const packed=packTiebaIncomingImageContext(context,[...public_image_sources,...topicImages.filter(source=>source.source_message_id!==row.reply_id&&!included.has(source.source_message_id))],TIEBA_INCOMING_CONTEXT_CHARS)
      s._assertRun();const result=s.activity.enqueueIncoming({platform:'tieba',kind:'incoming',trigger:'incoming',human:true,heavy:false,idempotency_key:'tieba:replies:'+this.accountKey()+':'+row.reply_id,source_evidence_id:evidence.id,target:{...target,channel:'comment',conversation_id,actor_uid:row.actor.uid,source_message_id:row.reply_id},body:row.text},{public_context:packed});if(!result.duplicate)queued++;seen.add(row.reply_id)
     }catch(error){s._assertRun();errors.push({reply_id:preview.reply_id,code:error.code??'queue_failed'});if(['verification_required','risk_pause','authentication_required','account_changed'].includes(error.code))break}
    }

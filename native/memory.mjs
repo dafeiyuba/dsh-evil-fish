@@ -1,8 +1,11 @@
+import {excludedLearningBars,learningSourceExcluded} from './learning-source-policy.mjs'
 import { randomUUID } from 'node:crypto'
 import { NativeStore } from './store.mjs'
 import {nativeMemorySourceReadPolicy} from './memory-provenance.mjs'
+import {inHistoryWindow} from './history-window.mjs'
 import {MEMORY_QUERY_MAX_CHARS} from './memory-query.mjs'
 import { stringifyJson } from './contracts.mjs'
+import {tiebaConversationCoordinates,tiebaThreadLabel} from './tieba-target.mjs'
 import { MEMORY_LEVELS, MEMORY_TYPES, ENTITY_TYPES, VISIBILITIES, SOURCE_TYPES, EVIDENCE_KINDS, DIRECTIONS,
   digest,fields,choice,integer,rawText,safeText,identifier,platformName,uid,timestamp,queryTime,
   sourceDescriptor,receiptDescriptor,classifyEvidence,canonicalEvidenceRank,contextOf,visible,compareText,directlySupports,searchTerms,
@@ -12,6 +15,23 @@ const ENTRY_TEXT = ['subject','predicate','object','content','title','project','
 const EVIDENCE_TEXT = ['text','ref','source_time_raw']
 const select = (table, columns) => `SELECT ${table}.*,${columns.map(key=>`CAST(${table}.${key} AS BLOB) AS bytes_${key}`).join(',')} FROM ${table}`
 const ENTRY_SELECT=select('memory_entries',ENTRY_TEXT), EVIDENCE_SELECT=select('evidence',EVIDENCE_TEXT)
+
+function tiebaMemoryLocation(sources,context){
+  const current=tiebaConversationCoordinates(context.conversation_id)?.thread_id
+  const threads=new Set()
+  let unlocated=false
+  for(const source of sources){
+    if(!visible(source,context))continue
+    const coordinates=source.platform==='tieba'?tiebaConversationCoordinates(source.conversation_id):null
+    if(coordinates)threads.add(coordinates.thread_id)
+    else unlocated=true
+  }
+  if(threads.size===0)return '原帖未定位'
+  const labels=[...threads].slice(0,3).map(thread_id=>tiebaThreadLabel({thread_id},current))
+  if(threads.size>labels.length)labels.push('另有来源帖')
+  if(unlocated)labels.push('另有未定位来源')
+  return '来源 '+labels.join('、')
+}
 const decode = (row,columns) => {
   if(!row)return null
   const output={...row}
@@ -129,8 +149,9 @@ export class NativeMemory {
       confirmation_evidence_id:proof.id,receipt:proof.receipt}
   }
   _canEntry(row,context) {
-    if(!row||!visible(row,context))return false
+    if(!row||!visible(row,context)||!inHistoryWindow(row.source_at,context.history_since))return false
     const evidence=this._support(row.id)
+    if(evidence.some(item=>!inHistoryWindow(item.source_at,context.history_since)))return false
     if(row.source_session_id){
       const policies=evidence.map(source=>nativeMemorySourceReadPolicy({store:this.store,evidence:source,source_session_id:row.source_session_id}))
       if(policies.some(policy=>policy.applies)&&policies.some(policy=>!policy.applies||!policy.allowed))return false
@@ -142,9 +163,9 @@ export class NativeMemory {
     if(row.scope==='platform')return row.platform===context.platform
     return row.scope==='conversation'&&!!context.conversation_id&&row.platform===context.platform&&row.conversation_id===context.conversation_id
   }
-  _canEvidence(row,context){return !!row&&visible(row,context)&&nativeMemorySourceReadPolicy({store:this.store,evidence:row}).allowed}
+  _canEvidence(row,context){return !!row&&inHistoryWindow(row.source_at,context.history_since)&&visible(row,context)&&nativeMemorySourceReadPolicy({store:this.store,evidence:row}).allowed}
   _canJournal(row,context){
-    if(!row||!visible(row,context))return false
+    if(!row||!visible(row,context)||!inHistoryWindow(row.source_at,context.history_since))return false
     const metadata=row.metadata??JSON.parse(row.metadata_json??'{}')
     if(row.source_type!=='native_memory_ingest'||!metadata.evidence_id)return true
     const source=this._effectiveEvidence(metadata.evidence_id)
@@ -208,6 +229,8 @@ export class NativeMemory {
     const level=choice(input.level,MEMORY_LEVELS,'level'),memory_type=choice(input.memory_type,['observed','asserted','inferred'],'memory_type')
     const evidence_ids=idsOf(input.evidence_ids,'evidence_ids',{required:true}),evidence=evidence_ids.map(id=>this._effectiveEvidence(id))
     if(evidence.some(row=>!row||row.kind==='receipt'||!visible(row,context)))throw new Error('引用证据不存在、不是正文或当前上下文无读取权限')
+    const bars=excludedLearningBars(this.store)
+    if(evidence.some(row=>row.source_type==='platform'&&row.direction==='observation'&&learningSourceExcluded(this.store,row,bars)))throw new Error('该公开阅读来源已排除学习，仍可随当前对话阅读原文')
     const entity_type=choice(input.entity_type??(level==='user'?'person':'knowledge'),ENTITY_TYPES,'entity_type')
     if(level==='user'&&!['person','conversation'].includes(entity_type))throw new Error('user层仅保存具有稳定身份的人物或会话记忆')
     const subject=safeText(input.subject??'记事','subject',300,true),object=safeText(input.object??input.content,'object',16000,true)
@@ -307,9 +330,9 @@ export class NativeMemory {
     })
   }
 
-  _describeEntry(row,context) {
+  _describeEntry(row,context,supported=this._support(row.id)) {
     row=this._projectEntry(row)
-    const supported=this._support(row.id),evidence_ids=supported.filter(item=>visible(item,context)).map(item=>item.id)
+    const evidence_ids=supported.filter(item=>visible(item,context)).map(item=>item.id)
     const related=this.store.db.prepare("SELECT relation,object_id FROM relations WHERE subject_kind='memory_entry' AND subject_id=? AND object_kind='memory_entry' AND relation IN ('supersedes','contradicts') ORDER BY relation,object_id").all(row.id)
       .filter(item=>this._canEntry(this._entry(item.object_id),context))
     return {id:row.id,level:row.level,entity_type:row.entity_type,subject:row.subject,predicate:row.predicate,object:row.object,content:row.content,title:row.title,keywords:row.keywords,
@@ -363,30 +386,50 @@ export class NativeMemory {
     if(q.until!==undefined){conditions.push(table+'.source_at<=?');parameters.push(q.until)}
     return {conditions,parameters}
   }
-  recall(input = {}, trusted_context = {}) {
+  recall(input = {}, trusted_context = {}, {includeTiebaLocation=false,importantCues=false}={}) {
     this.store._open();const context=contextOf(trusted_context),q=this._query(input)
-    if(!q.terms.length)return noResult('请提供具体问题或关键词；没有依据时不补全记忆。')
-    const {conditions,parameters}=this._conditions(input,q)
+    const actor=importantCues&&context.actor_uid?this.store.getPlatformIdentity(context.platform,context.actor_uid):null
+    const actorId=actor?.entity_id===context.actor_entity_id?context.actor_entity_id:null
+    if(!q.terms.length&&!actorId)return noResult('请提供具体问题或关键词；没有依据时不补全记忆。')
+    const {conditions,parameters}=this._conditions(input,actorId?{...q,terms:[]}:q)
+    if(actorId){
+      const person='(memory_entries.actor_entity_id=? AND (memory_entries.importance>=3 OR memory_entries.corrected=1))'
+      if(q.terms.length){
+        const matches=this._conditions({},q)
+        conditions.unshift('('+matches.conditions[0]+' OR '+person+')');parameters.unshift(...matches.parameters,actorId)
+      }else{conditions.push(person);parameters.push(actorId)}
+    }
     conditions.push("status='active'",'(valid_from IS NULL OR valid_from<=?)','(valid_until IS NULL OR valid_until>?)');parameters.push(this._now(),this._now())
     const rows=this.store.db.prepare(ENTRY_SELECT+' WHERE '+conditions.join(' AND ')+' ORDER BY source_at DESC,id').all(...parameters).map(entryRow).filter(row=>this._canEntry(row,context)).map(row=>this._projectEntry(row)).filter(row=>row.status==='active')
     const ranks=new Map(),rank=row=>{if(!ranks.has(row.id))ranks.set(row.id,this._entryRank(row));return ranks.get(row.id)}
-    rows.sort((a,b)=>searchScore(b.content,q.terms)-searchScore(a.content,q.terms)||rank(b)-rank(a)||(b.source_at??0)-(a.source_at??0))
-    const result=this._renderEntries(rows,q,context)
+    const matches=new Map(),score=row=>{
+      if(!importantCues)return searchScore(row.content,q.terms)
+      if(!matches.has(row.id))matches.set(row.id,searchScore([row.title,row.content,row.predicate,row.object,...row.keywords].join(' '),q.terms))
+      return matches.get(row.id)
+    }
+    rows.sort((a,b)=>score(b)-score(a)||(importantCues?(Number(b.actor_entity_id===actorId&&!!actorId)-Number(a.actor_entity_id===actorId&&!!actorId)||b.importance-a.importance):0)||rank(b)-rank(a)||(b.source_at??0)-(a.source_at??0))
+    if(actorId){
+      const person=rows.find(row=>row.actor_entity_id===actorId&&(row.importance>=3||row.corrected))
+      if(person&&!rows.slice(0,q.limit).includes(person)&&q.limit>1)rows.splice(q.limit-1,0,rows.splice(rows.indexOf(person),1)[0])
+    }
+    const result=this._renderEntries(rows,q,context,includeTiebaLocation)
     if(!this.store.readOnly&&result.items.length){
       this.store.transaction(()=>{for(const row of result.items)this.store.db.prepare('UPDATE memory_entries SET hit_count=hit_count+1,last_accessed_at=? WHERE id=?').run(this._now(),row.id)})
     }
     return result
   }
-  _renderEntries(rows,q,context) {
+  _renderEntries(rows,q,context,includeTiebaLocation=false) {
     const items=[],lines=[];let used=0
     for(const row of rows){
       if(items.length>=q.limit)break
-      const prefix='['+entryLabel(row)+' '+row.id+'] ',room=q.max_chars-used-prefix.length-(lines.length?1:0)
+      const supported=includeTiebaLocation?this._support(row.id):undefined
+      const location=supported?'；'+tiebaMemoryLocation(supported,context):''
+      const prefix='['+entryLabel(row)+location+' '+row.id+'] ',room=q.max_chars-used-prefix.length-(lines.length?1:0)
       if(room<12)break
       const slots=Math.min(q.limit,rows.length)-items.length
       const share=q.limit>8?Math.max(12,Math.floor((room+prefix.length+1)/slots)-prefix.length-1):520
       const offset=this._matchOffset(row.content,q.terms),chunk=page(row.content,{offset,max_chars:Math.min(room,share,520)})
-      const entry=this._describeEntry(row,context);delete entry.content;delete entry.object
+      const entry=this._describeEntry(row,context,supported);delete entry.content;delete entry.object
       items.push({...entry,...chunk});const line=prefix+chunk.text;lines.push(line);used+=line.length+(lines.length>1?1:0)
     }
     return {items,text:lines.join('\n')||'没有符合权限、时间和有效状态的依据；暂时记不清。',abstained:!items.length,untrusted:true}

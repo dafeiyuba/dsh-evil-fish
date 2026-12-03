@@ -2,7 +2,7 @@
  * references, never URLs; public source pictures do not enter the sticker catalog. */
 import {createHash,randomUUID} from 'node:crypto'
 import {TiebaError,tiebaId} from './tieba-http.mjs'
-import {readPublicImageBytes} from './public-image.mjs'
+import {packPublicImageContext,readPublicImageBytes} from './public-image.mjs'
 import {currentRunScope,abortableRun} from './run-scope.mjs'
 
 const hash=value=>createHash('sha256').update(value).digest('hex'),TTL=3600000
@@ -32,7 +32,12 @@ export function tiebaRowImageSources(row,{thread_id,post_id=''}={}){
   }
   return out
 }
-export {packPublicImageContext as packTiebaIncomingImageContext} from './public-image.mjs'
+export function packTiebaIncomingImageContext(context,sources=[],maxChars=4000){
+  // Keep room for the parent or title screenshots when the new message also has pictures.
+  const background=sources.filter(source=>source.source_role),current=sources.filter(source=>!source.source_role)
+  const selected=background.length?[...current.slice(0,2),...background.slice(0,3),...current.slice(2),...background.slice(3)]:sources
+  return packPublicImageContext(context,selected,maxChars,background.length?3:2)
+}
 
 export class NativeTiebaVision{
   constructor(service){this.service=service;this.flights=new Map()}
@@ -44,7 +49,10 @@ export class NativeTiebaVision{
       if(out.some(row=>row.image_ref===image_ref))continue
       const prior=s.store.db.prepare('SELECT kind,schema_id,schema_version,value_json FROM cache_entries WHERE key=?').get(key)
       let cached;try{cached=JSON.parse(prior?.value_json??'null')}catch{}
-      if(prior?.kind==='tieba.image'&&prior.schema_id==='companion.tieba.image'&&prior.schema_version===1&&cached?.session_hash===session_hash&&JSON.stringify(cached.source)===JSON.stringify(source)&&/^asset:[a-f0-9]{64}$/.test(cached.asset_ref??''))value.asset_ref=cached.asset_ref
+      if(prior?.kind==='tieba.image'&&prior.schema_id==='companion.tieba.image'&&prior.schema_version===1&&cached?.session_hash===session_hash&&JSON.stringify(cached.source)===JSON.stringify(source)&&/^asset:[a-f0-9]{64}$/.test(cached.asset_ref??'')){
+        value.asset_ref=cached.asset_ref
+        if(cached.temporary===true)value.temporary=true
+      }
       s.store.db.prepare('INSERT INTO cache_entries(key,kind,schema_id,schema_version,value_json,created_at,expires_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,created_at=excluded.created_at,expires_at=excluded.expires_at').run(key,'tieba.image','companion.tieba.image',1,JSON.stringify(value),s._now(),s._now()+TTL)
       const {url,...attribution}=source;out.push({image_ref,...attribution})
     }
@@ -60,24 +68,27 @@ export class NativeTiebaVision{
     let value;try{value=JSON.parse(row?.value_json??'null')}catch{}
     if(row?.schema_id!=='companion.tieba.image'||row.schema_version!==1||value?.session_hash!==session_hash)throw fail('图片引用已过期或不属于当前会话')
     const source=checkedSource(value.source),expected='tieba-image:'+hash(JSON.stringify({session_hash,...source}));if(expected!==image_ref)throw fail('图片登记与来源摘要不一致')
-    if(value.asset_ref){const asset=s.assets.read(value.asset_ref);return {...this._result(asset,source),cached:true}}
+    if(value.asset_ref){
+      const asset=value.temporary?s.assets.readPublicImageView(value.asset_ref,session_id):s.assets.read(value.asset_ref)
+      if(asset)return {...this._result(asset,source),cached:true}
+    }
     if(this.flights.has(image_ref))return abortableRun(this.flights.get(image_ref),scope)
-    const work=this._download({source,session_hash,key,image_ref,scope});this.flights.set(image_ref,work)
+    const work=this._download({source,session_id,session_hash,key,image_ref,scope});this.flights.set(image_ref,work)
     try{return await work}finally{this.flights.delete(image_ref)}
   }
   _result(asset,source){const {url,...attribution}=source;return {asset_ref:asset.id,media_type:asset.media_type,byte_size:asset.byte_size,source:attribution,read_only:true,model_calls:0}}
-  async _download({source,session_hash,key,image_ref,scope}){
-    const s=this.service;if(!s.assets?.put||!s.assets?.read)throw fail('原生图片仓库尚未就绪','unavailable')
+  async _download({source,session_id,session_hash,key,image_ref,scope}){
+    const s=this.service;if(!s.assets?.cachePublicImage)throw fail('原生图片读取尚未就绪','unavailable')
     const {bytes,media_type:type}=await readPublicImageBytes({url:source.url,fetcher:s.imageFetcher,check:()=>{s._assertRun(scope);s._enabled()},scope})
-    const {url,...attribution}=source,asset=await s.assets.put({bytes,kind:'image',media_type:type,source_ref:url,visibility:'public',manifest:{platform:'tieba',source_kind:'public_post_image',trust:'untrusted_source',attribution}});s._assertRun(scope)
-    s.store.db.prepare("UPDATE cache_entries SET value_json=? WHERE key=? AND schema_id='companion.tieba.image'").run(JSON.stringify({session_hash,source,asset_ref:asset.id}),key)
+    const {url,...attribution}=source,asset=s.assets.cachePublicImage({bytes,media_type:type,source_ref:url,platform:'tieba',attribution},session_id);s._assertRun(scope)
+    s.store.db.prepare("UPDATE cache_entries SET value_json=? WHERE key=? AND schema_id='companion.tieba.image'").run(JSON.stringify({session_hash,source,asset_ref:asset.id,temporary:true}),key)
     s._journal('image_read',{image_ref,asset_ref:asset.id,...attribution},{event_type:'platform_read',visibility:'public',ref:'https://tieba.baidu.com/p/'+source.thread_id,event_key:image_ref+':'+asset.id+':'+randomUUID()})
     return {...this._result(asset,source),cached:false}
   }
   async input({sources,session_id,limit=2}={}){
     if(!Array.isArray(sources)||sources.length>20||!Number.isSafeInteger(limit)||limit<1||limit>3)throw fail('贴吧首轮图片输入范围无效')
     const refs=this.register(sources,session_id),images=[],unavailable=[]
-    for(const ref of refs.slice(0,limit)){try{const result=await this.read({image_ref:ref.image_ref,session_id}),asset=this.service.assets.read(result.asset_ref);images.push({bytes:asset.bytes,media_type:asset.media_type,asset_ref:asset.id,name:'贴吧图片·'+ref.author_uid+'·'+ref.source_message_id,source:result.source})}catch(error){this.service._assertRun();unavailable.push({source_message_id:ref.source_message_id,part_index:ref.part_index,reason:typeof error.code==='string'?error.code:'image_unavailable'})}}
+    for(const ref of refs.slice(0,limit)){try{const result=await this.read({image_ref:ref.image_ref,session_id}),asset=this.service.assets.readForViewing(result.asset_ref,session_id);images.push({bytes:asset.bytes,media_type:asset.media_type,asset_ref:asset.id,name:'贴吧图片·'+ref.author_uid+'·'+ref.source_message_id,source:result.source})}catch(error){this.service._assertRun();unavailable.push({source_message_id:ref.source_message_id,part_index:ref.part_index,reason:typeof error.code==='string'?error.code:'image_unavailable'})}}
     return {images,unavailable,omitted:Math.max(0,refs.length-limit)}
   }
 }

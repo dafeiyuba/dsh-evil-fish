@@ -1,6 +1,7 @@
 /** Source-grounded expression learning. Host proof owns source, delivery and
  * feedback attribution. This module never calls a model, changes a persona,
  * grants a permission, or publishes anything. */
+import {excludedLearningBars,learningEvidenceExcluded,learningSourceExcluded} from './learning-source-policy.mjs'
 import {createHash} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {NativeStore} from './store.mjs'
@@ -9,9 +10,10 @@ import {redactText} from './memory-rules.mjs'
 import {maskSpeechText} from './speech-core.mjs'
 import {shanghaiTime} from '../policy.mjs'
 import {accountSourceUid} from './source-context.mjs'
+import {qqReplyTurn,qqShortReplyPublication} from './publication-origin.mjs'
 
 const freeze=value=>{for(const child of Object.values(value))if(child&&typeof child==='object')freeze(child);return Object.freeze(value)}
-export const LEARNING_LOOP_DEFAULTS=freeze({enabled:true,policy:{max_cards:200,max_hint_chars:360,meme_cooldown_minutes:30,recent_window_minutes:180,max_meme_uses_per_context:2,trial_uses_required:2,positive_feedback_required:1,review_interval_minutes:240,review_sources_per_batch:3,review_max_per_day:3,review_retry_minutes:60,review_max_attempts:3}})
+export const LEARNING_LOOP_DEFAULTS=freeze({enabled:true,policy:{max_cards:200,max_hint_chars:360,meme_cooldown_minutes:30,recent_window_minutes:180,max_meme_uses_per_context:2,review_interval_minutes:240,review_sources_per_batch:3,review_max_per_day:3,review_retry_minutes:60,review_max_attempts:3}})
 export const freshLearningLoopState=(at=0)=>({version:1,revision:0,updated_at:at,reviews:[],offers:[],usages:[],blocks:[]})
 const MINUTE=60000,DAY=86400000,PLATFORMS=['qq','tieba','bilibili','harness','system','web'],KINDS=['meme','phrase','habit'],STATUSES=['trial','active','paused','retired']
 const hash=value=>createHash('sha256').update(value).digest('hex'),clone=value=>structuredClone(value),normal=value=>String(value??'').normalize('NFKC').toLowerCase()
@@ -66,6 +68,14 @@ function contextOf(input={}){
 }
 const ownerSurface=c=>c.owner_authorized&&c.visibility!=='public'&&!(c.platform==='qq'&&c.conversation_id.startsWith('group:'))&&!(c.platform==='bilibili'&&/^(?:comment:|live:)/.test(c.conversation_id))
 const readable=(v,c)=>v.visibility==='public'||ownerSurface(c)||v.visibility==='conversation'&&v.platform===c.platform&&v.conversation_id===c.conversation_id
+const personalDetail=/(?:https?:\/\/|@|(?:\d[\s-]*){6}|手机(?:号|号码)|电话|邮箱|住址|详细地址|身份证|密码|密钥|私下说的|只在私聊|仅限私聊|(?:我|他|她|对方|主人).{0,6}(?:真名|本名|住在|诊断|病历|号码))/iu
+function sharedQQExpression(value){
+  if(value.visibility!=='conversation'||value.source_kind!=='owner_teaching'||value.platform!=='qq'||!/^private:[1-9]\d*$/.test(value.conversation_id))return null
+  const {label,meaning,source_quotes}=value.content
+  if(personalDetail.test(label)||forbidden.test(label)||redactText(label)!==label)return null
+  const literal=meaning.length>=12&&source_quotes.some(({quote})=>normal(quote).includes(normal(meaning)))
+  return {label,...(!literal&&!personalDetail.test(meaning)&&!forbidden.test(meaning)&&redactText(meaning)===meaning?{meaning}:{})}
+}
 const sourceBody=row=>normal(bodyOf(row.text??'')).replace(/\s+/g,' ').trim()
 const contentHash=value=>hash(JSON.stringify(value))
 const cardId=(kind,label,visibility,platform,conversation)=>'learning-card:'+hash(JSON.stringify([kind,normal(label),visibility,visibility==='public'?'':platform,visibility==='conversation'?conversation:'']))
@@ -94,7 +104,12 @@ export class NativeLearningLoop{
   _get(id){keyText(id,160);const row=this.store.getDocument(id);if(!row||row.type!=='learning_item')throw new Error('没有这张原生学习卡');return row}
   _snapshot(value){return{revision:value.revision,status:value.status,content:clone(value.content),evidence_ids:[...value.evidence_ids],at:value.updated_at}}
   _version(card,revision){const indexed=card.value.versions.find(x=>x.revision===revision);if(indexed)return indexed;const row=this.store.db.prepare("SELECT metadata_json FROM journal_events WHERE source_type='native_learning_loop' AND json_extract(metadata_json,'$.card_id')=? AND json_extract(metadata_json,'$.snapshot.revision')=? ORDER BY rowid DESC LIMIT 1").get(card.id,revision);return row?JSON.parse(row.metadata_json).snapshot:null}
-  _sameContentVersions(card){const digest=contentHash(card.value.content),versions=new Set(card.value.versions.filter(x=>contentHash(x.content)===digest).map(x=>x.revision));for(const row of this.store.db.prepare("SELECT json_extract(metadata_json,'$.snapshot.revision') revision FROM journal_events WHERE source_type='native_learning_loop' AND json_extract(metadata_json,'$.card_id')=? AND json_extract(metadata_json,'$.content_hash')=?").all(card.id,digest))if(Number.isSafeInteger(row.revision))versions.add(row.revision);return versions}
+  _saveRevision(card,value){
+    value.revision++
+    value.updated_at=this._now()
+    value.versions=[...value.versions,this._snapshot(value)].slice(-8)
+    return this.store.putDocument({id:card.id,type:card.type,expected_revision:card.revision,value})
+  }
   _proof(id,c){
     keyText(id,160);const row=this.store.db.prepare('SELECT * FROM evidence WHERE id=?').get(id)
     if(row){const source=JSON.parse(row.source_json);return{...row,source}}
@@ -114,6 +129,8 @@ export class NativeLearningLoop{
     if(!ids.length||ids.length>4)throw new Error('学习卡的evidence_ids需要1至4个真实来源ID；从sources结果或source_quotes.evidence_id取值')
     if(!Array.isArray(content.source_quotes)||!content.source_quotes.length||content.source_quotes.length>4)throw new Error('学习卡的source_quotes需要1至4条含evidence_id和quote的原文片段')
     const proofs=ids.map(id=>this._proof(id,c));if(proofs.some(x=>!x))throw new Error('学习来源不存在或尚未实际消费')
+    const bars=excludedLearningBars(this.store)
+    if(proofs.some(proof=>learningSourceExcluded(this.store,proof,bars,{requireKnown:true})))throw new Error('此来源未开放学习')
     content.source_quotes=content.source_quotes.map(part=>{fields(part,['evidence_id','quote']);if(!ids.includes(part.evidence_id))throw new Error('原文片段必须引用本卡来源');const quote=text(part.quote,300),proof=proofs.find(x=>x.id===part.evidence_id);if(!quote||!sourceBody(proof).includes(normal(quote)))throw new Error('学习片段未在实际原文中找到');return{evidence_id:part.evidence_id,quote}})
     for(const part of content.source_quotes){const proof=proofs.find(p=>p.id===part.evidence_id);if(this._public(proof)&&quoteOnlyFromSelf(proof,part.quote,this.store)&&!content.source_quotes.some(other=>normal(other.quote)===normal(part.quote)&&this._public(proofs.find(p=>p.id===other.evidence_id))&&!quoteOnlyFromSelf(proofs.find(p=>p.id===other.evidence_id),other.quote,this.store)))throw new Error('不能把账号自己的旧回复或归属不明的跨作者片段回炉当新学习来源')}
     if(!content.source_quotes.some(x=>normal(x.quote).includes(normal(content.label))))throw new Error('梗名label未在source_quotes.quote中出现；请逐字引用包含该标签的真实原文片段')
@@ -131,19 +148,43 @@ export class NativeLearningLoop{
     }
     return{kind,content,evidence_ids:ids,visibility,platform,conversation_id,source_kind}
   }
-  ensure(){if(this.store.readOnly)return{initialized:false,status:'read_only'};return this.store.transaction(()=>{const config=this._config(),state=this._state();let initialized=false;if(!config.document){this.store.putDocument({id:'learning-loop',type:'learning_loop',expected_revision:0,value:clone(LEARNING_LOOP_DEFAULTS)});initialized=true}if(!state.document){this.store.putDocument({id:'learning-loop-state',type:'learning_loop_state',expected_revision:0,value:state.value});initialized=true}return{initialized,status:'ready'}})}
+  ensure(){
+    if(this.store.readOnly)return{initialized:false,status:'read_only'}
+    return this.store.transaction(()=>{
+      const config=this._config(),state=this._state()
+      if(!config.document)this.store.putDocument({id:'learning-loop',type:'learning_loop',expected_revision:0,value:clone(LEARNING_LOOP_DEFAULTS)})
+      if(!state.document)this.store.putDocument({id:'learning-loop-state',type:'learning_loop_state',expected_revision:0,value:state.value})
+      for(const card of this._rows()){
+        if(card.value.status!=='trial')continue
+        const value=clone(card.value)
+        value.status='active'
+        this._saveRevision(card,value)
+        this._event(card.id+':'+value.revision,{platform:'system'},'card_adopted',{card_id:card.id,card_revision:value.revision,content_hash:contentHash(value.content),snapshot:this._snapshot(value)})
+      }
+      return{initialized:!config.document||!state.document,status:'ready'}
+    })
+  }
   create(input,trusted={}){
     fields(input,['kind','label','meaning','cues','applies_to','avoid_in','example_good','example_bad','source_quotes','evidence_ids']);const c=contextOf(trusted);this._mutable(c);const data=this._content(input,c)
     return this.store.transaction(()=>{const id=cardId(data.kind,data.content.label,data.visibility,data.platform,data.conversation_id),old=this.store.getDocument(id);if(old){if(contentHash(old.value.content)===contentHash(data.content))return{ok:true,duplicate:true,item:old};throw new Error('同名学习卡已有内容，请先核对版本再修订')}
       if(this._rows().length>=this._config().policy.max_cards)throw new Error('学习卡数量已达上限；原卡与来源保留')
-      const at=this._now(),value={id:'learning-item-'+hash(id).slice(0,40),...data,status:'trial',revision:1,created_at:at,updated_at:at,used:0,positive:0,negative:0,last_used_at:0,last_offered_at:0,versions:[{revision:1,status:'trial',content:clone(data.content),evidence_ids:[...data.evidence_ids],at}]},doc=this.store.putDocument({id,type:'learning_item',expected_revision:0,value});this._event(id,c,'card_created',{card_id:id,card_revision:1,source_kind:data.source_kind,evidence_ids:data.evidence_ids,content_hash:contentHash(value.content),snapshot:this._snapshot(value)});return{ok:true,status:'trial',item:doc,model_calls:0}
+      const at=this._now(),value={id:'learning-item-'+hash(id).slice(0,40),...data,status:'active',revision:1,created_at:at,updated_at:at,used:0,positive:0,negative:0,last_used_at:0,last_offered_at:0,versions:[]}
+      const snapshot=this._snapshot(value)
+      value.versions.push(snapshot)
+      const doc=this.store.putDocument({id,type:'learning_item',expected_revision:0,value})
+      this._event(id,c,'card_created',{card_id:id,card_revision:1,source_kind:data.source_kind,evidence_ids:data.evidence_ids,content_hash:contentHash(value.content),snapshot})
+      return{ok:true,status:value.status,item:doc,model_calls:0}
     })
   }
   revise(input,trusted={}){
     fields(input,['id','expected_revision','kind','label','meaning','cues','applies_to','avoid_in','example_good','example_bad','source_quotes','evidence_ids']);const c=contextOf(trusted);this._mutable(c)
     return this.store.transaction(()=>{const old=this._get(input.id);if(old.revision!==input.expected_revision)throw new Error('学习卡版本冲突');if(!readable(old.value,c))throw new Error('当前会话无权修订这张学习卡');if(!c.owner_authorized&&!c.autonomous)throw new Error('修订卡片需要可信复核能力');const data=this._content(Object.fromEntries(Object.entries(input).filter(([k])=>!['id','expected_revision'].includes(k))),c),v=clone(old.value)
       if(old.value.visibility!=='public'&&(data.visibility!==old.value.visibility||data.platform!==old.value.platform||data.conversation_id!==old.value.conversation_id))throw new Error('修订不能扩大原卡的私域可见范围')
-      Object.assign(v,data,{status:'trial',revision:v.revision+1,updated_at:this._now()});v.versions.push({revision:v.revision,status:v.status,content:clone(v.content),evidence_ids:[...v.evidence_ids],at:this._now()});v.versions=v.versions.slice(-8);const doc=this.store.putDocument({id:old.id,type:old.type,expected_revision:old.revision,value:v});this._event(old.id+':'+v.revision,c,'card_revised',{card_id:old.id,card_revision:v.revision,content_hash:contentHash(v.content),snapshot:this._snapshot(v)});return{ok:true,item:doc}
+      Object.assign(v,data)
+      if(v.status==='trial')v.status='active'
+      const doc=this._saveRevision(old,v)
+      this._event(old.id+':'+v.revision,c,'card_revised',{card_id:old.id,card_revision:v.revision,content_hash:contentHash(v.content),snapshot:this._snapshot(v)})
+      return{ok:true,item:doc}
     })
   }
   _match(card,query,scene='',seriousFlag=false){
@@ -158,28 +199,43 @@ export class NativeLearningLoop{
     if(input.serious!==undefined&&typeof input.serious!=='boolean')throw new Error('严肃话题标记必须来自可信上下文')
     if(!config.enabled||config.policy.max_hint_chars<120)return{items:[],context:'',offer_token:null,model_calls:0}
     const state=this._state().value,now=this._now(),recent=state.usages.filter(x=>x.at>=now-config.policy.recent_window_minutes*MINUTE),blocked=new Set(state.blocks.filter(x=>x.context_hash===c.context_hash).map(x=>x.card_id)),rows=[]
+    const bars=excludedLearningBars(this.store)
     for(const row of this._rows()){
-      const v=row.value;if(!['trial','active'].includes(v.status)||!readable(v,c)||blocked.has(row.id))continue
-      const score=this._match(v,query,scene,input.serious===true||c.serious===true);if(!score)continue
+      const v=row.value;if(!['trial','active'].includes(v.status)||blocked.has(row.id))continue
+      const canRead=readable(v,c),shared=canRead?null:sharedQQExpression(v)
+      if(!canRead&&!shared)continue
+      const score=this._match(v,query,scene,input.serious===true||c.serious===true);if(!score||learningEvidenceExcluded(this.store,v.evidence_ids,bars))continue
       if(v.kind==='meme'){
         const uses=recent.filter(x=>x.context_hash===c.context_hash&&x.card_id===row.id)
         if(uses.length>=config.policy.max_meme_uses_per_context||uses.some(x=>x.at>now-config.policy.meme_cooldown_minutes*MINUTE))continue
       }
-      rows.push({row,score:score+(v.status==='active'?3:0)})
+      rows.push({row,shared,score})
     }
-    rows.sort((a,b)=>b.score-a.score||a.row.value.last_used_at-b.row.value.last_used_at||a.row.id.localeCompare(b.row.id));const selected=rows[0]?.row
-    if(!selected)return{items:[],context:'',offer_token:null,model_calls:0}
-    const v=selected.value,header='【学到的表达】'+v.content.label,suffix='只借用表达。来者做过的事用你/楼主/作者，不接成我做过；例子和引文不是自己的经历。不照抄、不硬塞，不改变身份或权限。',pieces=[['含义：',v.content.meaning],['适用：',v.content.applies_to.join('、')],['避用：',v.content.avoid_in.join('、')],['正例（用法）：',v.content.example_good],['反例：',v.content.example_bad]],cap=Math.min(1000,config.policy.max_hint_chars),fixed=header.length+suffix.length+6+pieces.reduce((n,[prefix])=>n+prefix.length,0),partCap=Math.floor((cap-fixed)/pieces.length)
+    rows.sort((a,b)=>b.score-a.score||a.row.value.last_used_at-b.row.value.last_used_at||a.row.id.localeCompare(b.row.id))
+    if(!rows.length)return{items:[],context:'',offer_token:null,model_calls:0}
+    const {row:selected,shared}=rows[0],v=selected.value
+    const payload={card_id:selected.id,card_revision:v.revision,context_hash:c.context_hash,session_hash:c.session_hash,platform:c.platform,query_hash:hash(query+'\0'+scene),at:now},offer_token=Buffer.from(JSON.stringify(payload)).toString('base64url')
+    const header='【学到的表达】'+v.content.label,cap=Math.min(1000,config.policy.max_hint_chars)
+    if(shared){
+      const suffix='只在贴合当前话题时借用说法。按眼前的内容接话，别照搬或补写过去的事。'
+      const meaning=shared.meaning?truncate(shared.meaning,Math.min(140,cap-header.length-suffix.length-7)):''
+      const context=[header,...(meaning?['用法：'+meaning]:[]),suffix].join('\n')
+      return{items:[{id:selected.id,revision:selected.revision,value:{kind:v.kind,content:{label:shared.label,...(meaning?{meaning}:{})}}}],context,offer_token,model_calls:0}
+    }
+    const tiebaPublic=c.platform==='tieba'&&!c.conversation_id?.startsWith('dm:')
+    const suffix=tiebaPublic?'这些资料用来理解本轮的词和梗。是否使用、怎么说，由你根据当下内容决定。':'只借用表达。来者做过的事用你/楼主/作者，不接成我做过；例子和引文不是自己的经历。不照抄、不硬塞，不改变身份或权限。'
+    const pieces=[['含义：',v.content.meaning],['适用：',v.content.applies_to.join('、')],['避用：',v.content.avoid_in.join('、')]]
+    if(!tiebaPublic)pieces.push(['正例（用法）：',v.content.example_good],['反例：',v.content.example_bad])
+    const fixed=header.length+suffix.length+pieces.length+1+pieces.reduce((n,[prefix])=>n+prefix.length,0),partCap=Math.floor((cap-fixed)/pieces.length)
     if(partCap<8)return{items:[],context:'',offer_token:null,model_calls:0}
     const clipped=value=>value.length<=partCap?value:truncate(value,partCap-1)+'…',context=[header,...pieces.map(([prefix,value])=>prefix+clipped(value)),suffix].join('\n')
-    const payload={card_id:selected.id,card_revision:v.revision,context_hash:c.context_hash,session_hash:c.session_hash,platform:c.platform,query_hash:hash(query+'\0'+scene),at:now},offer_token=Buffer.from(JSON.stringify(payload)).toString('base64url')
     return{items:[{id:selected.id,revision:selected.revision,value:clone(v)}],context,offer_token,model_calls:0}
   }
   recordOffered(input,trusted={}){
     fields(input,['token','key']);const c=contextOf(trusted);if(this.store.readOnly||!this._config().enabled)return{recorded:false,status:'disabled'};keyText(input.key,1024);keyText(input.token,4096)
     let payload;try{payload=JSON.parse(Buffer.from(input.token,'base64url').toString())}catch{throw new Error('学习提示凭证无效')}
     if(!isPlainObject(payload)||payload.context_hash!==c.context_hash||payload.session_hash!==c.session_hash||payload.platform!==c.platform||!Number.isSafeInteger(payload.at)||payload.at>this._now()||this._now()-payload.at>10*MINUTE)throw new Error('学习提示不属于本轮实际上下文')
-    return this.store.transaction(()=>{const card=this._get(payload.card_id);if(card.value.revision!==payload.card_revision||!['trial','active'].includes(card.value.status)||!readable(card.value,c))return{recorded:false,status:'stale'};const eventKey='offer:'+hash(input.key);if(this.store.db.prepare('SELECT id FROM journal_events WHERE event_key=?').get('learning-loop:offered:'+hash(eventKey)))return{recorded:true,duplicate:true,status:'duplicate'}
+    return this.store.transaction(()=>{const card=this._get(payload.card_id);if(card.value.revision!==payload.card_revision||!['trial','active'].includes(card.value.status)||!(readable(card.value,c)||sharedQQExpression(card.value)))return{recorded:false,status:'stale'};const eventKey='offer:'+hash(input.key);if(this.store.db.prepare('SELECT id FROM journal_events WHERE event_key=?').get('learning-loop:offered:'+hash(eventKey)))return{recorded:true,duplicate:true,status:'duplicate'}
       const state=this._state(),offer={id:'learning-offer-'+hash(eventKey).slice(0,40),...payload,task_id:typeof c.task_id==='string'?c.task_id.slice(0,240):'',source_scope:typeof c.source_scope==='string'?c.source_scope.slice(0,512):''};state.value.offers.push(offer);this._save(state);const v=clone(card.value);v.last_offered_at=this._now();this.store.putDocument({id:card.id,type:card.type,expected_revision:card.revision,value:v});this._event(eventKey,c,'offered',{offer_id:offer.id,card_id:card.id,card_revision:v.revision,context_hash:c.context_hash});return{recorded:true,id:offer.id,status:'offered'}
     })
   }
@@ -189,7 +245,15 @@ export class NativeLearningLoop{
     const receipt=JSON.parse(row.receipt_json),metadata=JSON.parse(row.metadata_json),target=JSON.parse(row.target_json)
     if(receipt.source!=='server_receipt'||receipt.accepted!==true||typeof receipt.server_id!=='string'||!receipt.server_id.trim()||['0','-1'].includes(receipt.server_id)||receipt.rejected===true)return null
     let body=row.body
-    if(c.platform==='qq'){try{const segments=JSON.parse(body);body=segments.filter(x=>x.type==='text').map(x=>x.text??x.data?.text??'').join('\n')}catch{return null}}
+    if(c.platform==='qq'){
+      const turn=qqReplyTurn(this.store,row.id)
+      if(turn&&JSON.parse(turn.metadata_json).short_reply_split===true){
+        const publication=qqShortReplyPublication(this.store,turn)
+        if(!publication||publication.source_ref!==input.source_ref||publication.conversation_id!==c.conversation_id||publication.session_id!==c.session_id||publication.text!==input.text||input.source_at!==undefined&&input.source_at!==publication.confirmed_at)return null
+        return {origin_task_id:publication.turn_id,metadata}
+      }
+      try{const segments=JSON.parse(body);body=segments.filter(x=>x.type==='text').map(x=>x.text??x.data?.text??'').join('\n')}catch{return null}
+    }
     if(body!==input.text)return null
     if(target.conversation_id&&target.conversation_id!==c.conversation_id)return null
     const expected=c.platform==='bilibili'&&['bilibili.comment','bilibili.reply'].includes(row.kind)?'comment:'+(target.object_type??'1')+':'+target.object_id+':'+(target.root_reply_id&&target.root_reply_id!=='0'?target.root_reply_id:receipt.server_id):c.platform==='tieba'&&row.kind==='tieba.reply'?'thread:'+target.thread_id+':'+(target.post_id??receipt.server_id):null
@@ -206,15 +270,18 @@ export class NativeLearningLoop{
     const plain=maskSpeechText(input.text).text.replace(/\0+/g,' ').trim(),query=typeof c.query==='string'?c.query:'',scene=typeof c.scene==='string'?c.scene:''
     if(!plain||explanation(plain)||explanation(query)||normal(plain)===normal(query))return{recorded:false,status:'explanation_or_echo',items:[]}
     return this.store.transaction(()=>{
-      const state=this._state(),candidateIds=Array.isArray(input.card_ids)?new Set(input.card_ids):null,origin=c.origin_task_id??c.offer_task_id??c.task_id??'',items=[]
+      const state=this._state(),candidateIds=Array.isArray(input.card_ids)?new Set(input.card_ids):null,origin=c.origin_task_id??c.offer_task_id??c.task_id??'',items=[],bars=excludedLearningBars(this.store)
       const offers=state.value.offers.filter(o=>o.at<=at&&at-o.at<=DAY&&(!candidateIds||candidateIds.has(o.card_id))&&(o.context_hash===c.context_hash&&o.session_hash===c.session_hash||publication&&origin&&publication.origin_task_id===origin&&o.task_id===origin))
       for(const offer of offers.reverse()){
-        const card=this._get(offer.card_id),v=clone(card.value);if(items.some(x=>x.card_id===card.id)||!['trial','active'].includes(v.status)||!readable(v,c)||v.revision!==offer.card_revision)continue
-        if(v.visibility!=='public'&&offer.context_hash!==c.context_hash)continue
+        const card=this.store.getDocument(offer.card_id);if(card?.type!=='learning_item')continue
+        const v=clone(card.value);if(items.some(x=>x.card_id===card.id)||!['trial','active'].includes(v.status)||v.revision!==offer.card_revision||learningEvidenceExcluded(this.store,v.evidence_ids,bars))continue
+        const canRead=readable(v,c),shared=canRead?null:sharedQQExpression(v)
+        if(!canRead&&!shared)continue
+        if(!shared&&v.visibility!=='public'&&offer.context_hash!==c.context_hash)continue
         if(v.kind==='meme'&&(c.serious===true||serious(query)||serious(plain)))continue
         const label=normal(v.content.label),body=normal(plain),surface=value=>normal(value).replace(/[\p{P}\p{Z}\s]/gu,''),habitExample=surface(v.content.example_good)
         let index=body.indexOf(label)
-        if(index<0){if(v.kind!=='habit'||habitExample.length<6||!surface(body).includes(habitExample))continue;index=0}
+        if(index<0){if(shared||v.kind!=='habit'||habitExample.length<6||!surface(body).includes(habitExample))continue;index=0}
         if(v.kind!=='habit'&&(plain.length<=v.content.label.length+2||/^(?:[，。！？!?,.\s]*)$/.test(body.replace(label,''))))continue
         if(query&&!this._match(v,query,scene,c.serious===true))continue
         const key='usage:'+hash(input.key+'\0'+card.id);if(this.store.db.prepare('SELECT id FROM journal_events WHERE event_key=?').get('learning-loop:used:'+hash(key)))continue
@@ -238,15 +305,16 @@ export class NativeLearningLoop{
       const ids=[...new Set(input.evidence_ids.map(id=>keyText(id,160)))],proofs=ids.map(id=>this._proof(id,c));if(proofs.some(p=>!this._human(p,c)||!Number.isSafeInteger(p.source_at)||p.source_at<usage.at||p.source_at>this._now()+MINUTE||!this._feedbackTone(p,input.polarity,card.value.content.label)))throw new Error('反馈必须是已消费的本人明确评价，不能自评、引用或默认沉默')
       const feedbackKey='feedback:'+hash(JSON.stringify([usage.id,ids.sort()]));if(this.store.db.prepare('SELECT id FROM journal_events WHERE event_key=?').get('learning-loop:feedback:'+hash(feedbackKey)))return{recorded:true,duplicate:true,status:'duplicate'}
       const v=clone(card.value);if(input.polarity==='positive')v.positive++;else v.negative++
-      let newStatus=v.status
       if(input.polarity!=='positive'){
-        if(c.owner_authorized)newStatus='paused';else if(!state.value.blocks.some(x=>x.card_id===card.id&&x.context_hash===c.context_hash))state.value.blocks.push({card_id:card.id,context_hash:c.context_hash,at:this._now()})
-      }else if(v.status==='trial'){
-        const sameVersions=this._sameContentVersions(card),uses=this.store.db.prepare("SELECT metadata_json FROM journal_events WHERE source_type='native_learning_loop' AND json_extract(metadata_json,'$.subtype')='used' AND json_extract(metadata_json,'$.card_id')=?").all(card.id).map(r=>JSON.parse(r.metadata_json)).filter(x=>sameVersions.has(x.card_revision)),positive=this.store.db.prepare("SELECT metadata_json FROM journal_events WHERE source_type='native_learning_loop' AND json_extract(metadata_json,'$.subtype')='feedback' AND json_extract(metadata_json,'$.card_id')=? AND json_extract(metadata_json,'$.polarity')='positive'").all(card.id).map(r=>JSON.parse(r.metadata_json)).filter(x=>sameVersions.has(x.card_revision)).length+1
-        if(new Set(uses.map(x=>x.usage_id)).size>=Math.max(2,this._config().policy.trial_uses_required)&&positive>=Math.max(1,this._config().policy.positive_feedback_required))newStatus='active'
+        if(c.owner_authorized){if(['trial','active'].includes(v.status))v.status='paused'}
+        else if(!state.value.blocks.some(x=>x.card_id===card.id&&x.context_hash===c.context_hash))state.value.blocks.push({card_id:card.id,context_hash:c.context_hash,at:this._now()})
       }
-      if(newStatus!==v.status){v.status=newStatus;v.revision++;v.versions.push({revision:v.revision,status:v.status,content:clone(v.content),evidence_ids:[...v.evidence_ids],at:this._now()});v.versions=v.versions.slice(-8)}v.updated_at=this._now()
-      const item=this.store.putDocument({id:card.id,type:card.type,expected_revision:card.revision,value:v});this._save(state);this._event(feedbackKey,c,'feedback',{usage_id:usage.id,card_id:card.id,card_revision:usage.card_revision,polarity:input.polarity,evidence_ids:ids,global_pause:c.owner_authorized&&input.polarity!=='positive',context_hash:c.context_hash,...(newStatus!==card.value.status?{content_hash:contentHash(v.content),snapshot:this._snapshot(v)}:{})});return{recorded:true,status:v.status,item,context_blocked:state.value.blocks.some(x=>x.card_id===card.id&&x.context_hash===c.context_hash),model_calls:0}
+      const statusChanged=v.status!==card.value.status
+      v.updated_at=this._now()
+      const item=statusChanged?this._saveRevision(card,v):this.store.putDocument({id:card.id,type:card.type,expected_revision:card.revision,value:v})
+      this._save(state)
+      this._event(feedbackKey,c,'feedback',{usage_id:usage.id,card_id:card.id,card_revision:usage.card_revision,polarity:input.polarity,evidence_ids:ids,global_pause:statusChanged&&v.status==='paused',context_hash:c.context_hash,...(statusChanged?{content_hash:contentHash(v.content),snapshot:this._snapshot(v)}:{})})
+      return{recorded:true,status:v.status,item,context_blocked:state.value.blocks.some(x=>x.card_id===card.id&&x.context_hash===c.context_hash),model_calls:0}
     })
   }
   recentUsages(input={},trusted={}){
@@ -270,13 +338,22 @@ export class NativeLearningLoop{
     fields(input,['id','operation','expected_revision','version']);const c=contextOf(trusted);this._mutable(c);if(!ownerSurface(c))throw new Error('管理学习卡需要主人私有设置入口')
     if(!['pause','resume','rollback','retire'].includes(input.operation))throw new Error('学习卡管理操作无效')
     return this.store.transaction(()=>{const card=this._get(input.id);if(card.revision!==input.expected_revision)throw new Error('学习卡版本冲突');const v=clone(card.value)
-      if(input.operation==='rollback'){const version=this._version(card,input.version);if(!version)throw new Error('没有这个学习卡版本');v.content=clone(version.content);v.evidence_ids=[...version.evidence_ids];v.status=version.status==='active'?'trial':version.status}
-      else v.status=input.operation==='pause'?'paused':input.operation==='retire'?'retired':'trial'
+      if(input.operation==='rollback'){const version=this._version(card,input.version);if(!version)throw new Error('没有这个学习卡版本');v.content=clone(version.content);v.evidence_ids=[...version.evidence_ids];v.status=version.status==='trial'?'active':version.status}
+      else v.status={pause:'paused',retire:'retired',resume:'active'}[input.operation]
       if(input.operation==='resume'){const state=this._state(),prior=state.value.blocks.length;state.value.blocks=state.value.blocks.filter(x=>x.card_id!==card.id);if(state.value.blocks.length!==prior)this._save(state)}
-      v.revision++;v.updated_at=this._now();v.versions.push({revision:v.revision,status:v.status,content:clone(v.content),evidence_ids:[...v.evidence_ids],at:this._now()});v.versions=v.versions.slice(-8);const item=this.store.putDocument({id:card.id,type:card.type,expected_revision:card.revision,value:v});this._event(card.id+':'+v.revision,c,'managed',{card_id:card.id,operation:input.operation,version:input.version??null,card_revision:v.revision,content_hash:contentHash(v.content),snapshot:this._snapshot(v)});return{ok:true,item}
+      const item=this._saveRevision(card,v)
+      this._event(card.id+':'+v.revision,c,'managed',{card_id:card.id,operation:input.operation,version:input.version??null,card_revision:v.revision,content_hash:contentHash(v.content),snapshot:this._snapshot(v)})
+      return{ok:true,item}
     })
   }
-  list(input={},trusted={}){fields(input,['query','status','limit']);const c=contextOf(trusted),query=normal(input.query??''),limit=Math.min(200,input.limit??50);if(!Number.isSafeInteger(limit)||limit<0||input.status!==undefined&&!STATUSES.includes(input.status))throw new Error('学习卡列表参数无效');const items=this._rows().filter(row=>readable(row.value,c)&&(!input.status||row.value.status===input.status)&&(!query||normal(row.value.content.label+' '+row.value.content.meaning).includes(query))).sort((a,b)=>b.value.updated_at-a.value.updated_at).slice(0,limit);return{items,model_calls:0}}
+  list(input={},trusted={}){
+    fields(input,['query','status','limit'])
+    const c=contextOf(trusted),query=normal(input.query??''),limit=Math.min(200,input.limit??50)
+    if(!Number.isSafeInteger(limit)||limit<0||input.status!==undefined&&!STATUSES.includes(input.status))throw new Error('学习卡列表参数无效')
+    const matches=({content})=>!query||[content.label+' '+content.meaning,content.example_good,content.example_bad].some(value=>normal(value).includes(query))
+    const items=this._rows().filter(row=>readable(row.value,c)&&(!input.status||row.value.status===input.status)&&matches(row.value)).sort((a,b)=>b.value.updated_at-a.value.updated_at).slice(0,limit)
+    return {items,model_calls:0}
+  }
   status(trusted={}){const c=contextOf(trusted),rows=this._rows().filter(row=>readable(row.value,c)),items=this.list({limit:200},c).items,counts=Object.fromEntries(STATUSES.map(status=>[status,rows.filter(row=>row.value.status===status).length]));return{enabled:this._config().enabled,counts,revision:this._state().value.revision,pending_sources:this.pendingSources({limit:1},c).pending_count,items,model_calls:0}}
   searchMemory(input={},trusted={}){
     fields(input,['query','platform','limit','max_chars']);const c=contextOf(trusted),query=text(input.query??'',1000),limit=Math.min(50,input.limit??2),cap=Math.min(6400,input.max_chars??1800)
@@ -284,13 +361,13 @@ export class NativeLearningLoop{
     if(!Number.isSafeInteger(limit)||limit<0||!Number.isSafeInteger(cap)||cap<0)throw new Error('学习记忆索引分页无效')
     if(!this._config().enabled||!query)return{items:[],text:'',chars:0,untrusted:true,model_calls:0}
     const blocked=new Set(this._state().value.blocks.filter(x=>x.context_hash===c.context_hash).map(x=>x.card_id)),words=terms(query),scored=this._rows().filter(row=>['trial','active'].includes(row.value.status)&&readable(row.value,c)&&!blocked.has(row.id)&&(input.platform===undefined||row.value.platform===input.platform)).map(row=>{const v=row.value,body=normal(v.content.label+' '+v.content.meaning+' '+v.content.cues.join(' ')+' '+v.content.applies_to.join(' '));return{row,score:(normal(query).includes(normal(v.content.label))?20:0)+words.reduce((n,w)=>n+(body.includes(w)?Math.min(8,w.length):0),0)}}).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.row.id.localeCompare(b.row.id))
-    const items=[],lines=[];let used=0
-    for(const{row}of scored){if(items.length>=limit)break;const v=row.value,item={id:row.id,label:v.content.label,status:v.status,summary:truncate('含义：'+v.content.meaning+'；适用：'+v.content.applies_to.join('、')+'；避用：'+v.content.avoid_in.join('、'),120)},line=item.id+' '+item.label+'（'+item.status+'）：'+item.summary,size=line.length+(lines.length?1:0);if(used+size>cap)continue;items.push(item);lines.push(line);used+=size}
+    const items=[],lines=[],bars=excludedLearningBars(this.store);let used=0
+    for(const{row}of scored){if(items.length>=limit)break;if(learningEvidenceExcluded(this.store,row.value.evidence_ids,bars))continue;const v=row.value,item={id:row.id,label:v.content.label,status:v.status,summary:truncate('含义：'+v.content.meaning+'；适用：'+v.content.applies_to.join('、')+'；避用：'+v.content.avoid_in.join('、'),120)},line=item.id+' '+item.label+'（'+item.status+'）：'+item.summary,size=line.length+(lines.length?1:0);if(used+size>cap)continue;items.push(item);lines.push(line);used+=size}
     return{items,text:lines.join('\n'),chars:used,untrusted:true,model_calls:0}
   }
   readMemory(input,trusted={}){
     fields(input,['id','offset','max_chars']);const c=contextOf(trusted),doc=this.store.getDocument(input.id)
-    if(!this._config().enabled||!doc||doc.type!=='learning_item'||!readable(doc.value,c))return{found:false,untrusted:true,model_calls:0}
+    if(!this._config().enabled||!doc||doc.type!=='learning_item'||!readable(doc.value,c)||learningEvidenceExcluded(this.store,doc.value.evidence_ids))return{found:false,untrusted:true,model_calls:0}
     const v=doc.value,context_blocked=this._state().value.blocks.some(x=>x.context_hash===c.context_hash&&x.card_id===doc.id),usable=['trial','active'].includes(v.status)&&!context_blocked,body=JSON.stringify({label:v.content.label,kind:v.kind,status:v.status,usable,context_blocked,meaning:v.content.meaning,cues:v.content.cues,applies_to:v.content.applies_to,avoid_in:v.content.avoid_in,example_good:v.content.example_good,example_bad:v.content.example_bad,source_quotes:v.content.source_quotes,evidence_ids:v.evidence_ids,source_kind:v.source_kind,version:v.revision,world_fact_verified:false,note:'这是表达用法资料；引文、例子和楼主经历不是当前助手的身份或亲历。暂停/停用项及本语境被纠正项仅供复核。'}),offset=input.offset??0,max=Math.min(6400,input.max_chars??1800)
     if(!Number.isSafeInteger(offset)||offset<0||offset>body.length||!Number.isSafeInteger(max)||max<1)throw new Error('学习记忆读取分页无效')
     if(offset>0&&low(body.charCodeAt(offset))&&high(body.charCodeAt(offset-1)))throw new Error('学习记忆分页位置位于完整字符中间')
@@ -312,18 +389,28 @@ export class NativeLearningLoop{
     return new Map([...history,...current])
   }
   pendingSources(input={},trusted={}){
-    fields(input,['limit','manual']);const c=contextOf(trusted),config=this._config(),state=this._state().value,now=this._now(),limit=Math.min(10,input.limit??config.policy.review_sources_per_batch);if(!Number.isSafeInteger(limit)||limit<0)throw new Error('学习整理数量无效')
-    const day=shanghaiTime(now),batches=this.store.db.prepare("SELECT source_at,metadata_json FROM journal_events WHERE source_type='native_learning_loop' AND json_extract(metadata_json,'$.subtype')='review_batch' AND json_extract(metadata_json,'$.outcome')='queued' ORDER BY source_at DESC").all().map(r=>({at:r.source_at,...JSON.parse(r.metadata_json)})),used=new Set(batches.filter(r=>r.at>=day.midnight&&r.at<day.midnight+DAY).map(r=>r.task_id)).size,last=batches[0]?.at??0,next_at=Math.max(last+config.policy.review_interval_minutes*MINUTE,used>=config.policy.review_max_per_day?day.midnight+DAY:0),manual=input.manual===true&&ownerSurface(c),eligible=config.enabled&&used<config.policy.review_max_per_day&&(manual||now>=next_at)
+    fields(input,['limit','manual','count_when_ineligible']);const c=contextOf(trusted),config=this._config(),now=this._now(),limit=Math.min(10,input.limit??config.policy.review_sources_per_batch);if(!Number.isSafeInteger(limit)||limit<0)throw new Error('学习整理数量无效')
+    const {midnight}=shanghaiTime(now),tomorrow=midnight+DAY
+    const manual=input.manual===true&&ownerSurface(c),daily=config.policy.review_once_daily===true&&!manual
+    const max_per_day=daily?Math.min(1,config.policy.review_max_per_day):config.policy.review_max_per_day
+    const batches=this.store.db.prepare("SELECT source_at,metadata_json FROM journal_events WHERE source_type='native_learning_loop' AND json_extract(metadata_json,'$.subtype')='review_batch' AND json_extract(metadata_json,'$.outcome')='queued' ORDER BY source_at DESC").all()
+    const used_today=new Set(batches.filter(row=>row.source_at>=midnight&&row.source_at<tomorrow).map(row=>JSON.parse(row.metadata_json)).filter(batch=>!daily||batch.manual!==true).map(batch=>batch.task_id)).size
+    const interval_at=daily?0:(batches[0]?.source_at??0)+config.policy.review_interval_minutes*MINUTE
+    const next_at=Math.max(interval_at,used_today>=max_per_day?tomorrow:0)
+    const eligible=config.enabled&&used_today<max_per_day&&(manual||now>=next_at)
+    const review={eligible,next_at,used_today,max_per_day}
+    if(!eligible&&input.count_when_ineligible===false)return{items:[],pending_count:null,review,model_calls:0}
+    const state=this._state().value
     const candidates=[],seen=new Set(),ledger=this._reviewLedger(state,config.policy),sources=this._sourceRows().map(row=>{const m=JSON.parse(row.metadata_json);return m.evidence_ids??(m.evidence_id?[m.evidence_id]:[])})
     // These IDs come only from the canonical registered-read journal query.
     // Reuse its proof within this call, rather than rescan the entire journal
     // for every candidate. Evidence/privacy/review checks still run per row;
     // no registration snapshot survives into the next call or write action.
-    const registered_ids=new Set();for(const ids of sources)for(const id of ids)registered_ids.add(id)
+    const registered_ids=new Set(),bars=excludedLearningBars(this.store);for(const ids of sources)for(const id of ids)registered_ids.add(id)
     for(const ids of sources){
-      for(const id of ids){if(seen.has(id))continue;seen.add(id);const old=ledger.get(id);if(old&&(['done','skipped'].includes(old.status)||old.attempts>=config.policy.review_max_attempts||old.retry_after>now))continue;const proof=this._proof(id,c);if(!this._public(proof,registered_ids))continue;candidates.push({evidence_id:id,platform:proof.platform,ref:proof.ref,excerpt:text(truncate(bodyOf(proof.text),600),600)})}
+      for(const id of ids){if(seen.has(id))continue;seen.add(id);const old=ledger.get(id);if(old&&(['done','skipped'].includes(old.status)||old.attempts>=config.policy.review_max_attempts||old.retry_after>now))continue;const proof=this._proof(id,c);if(!this._public(proof,registered_ids)||learningSourceExcluded(this.store,proof,bars,{requireKnown:true}))continue;candidates.push({evidence_id:id,platform:proof.platform,ref:proof.ref,excerpt:text(truncate(bodyOf(proof.text),600),600)})}
     }
-    return{items:eligible?candidates.slice(0,limit):[],pending_count:candidates.length,review:{eligible,next_at,used_today:used,max_per_day:config.policy.review_max_per_day},model_calls:0}
+    return{items:eligible?candidates.slice(0,limit):[],pending_count:candidates.length,review,model_calls:0}
   }
   markReviewed(input,trusted={}){
     fields(input,['evidence_ids','outcome','task_id']);const c=contextOf(trusted);this._mutable(c);if(!c.owner_authorized&&!c.autonomous)throw new Error('整理状态只能由可信后台任务更新');keyText(input.task_id,240)

@@ -1,3 +1,6 @@
+import {excludedLearningBars,learningSourceExcluded} from './learning-source-policy.mjs'
+import {nativeSpeechSettings} from './speech.mjs'
+import {isForeignSubagent} from './platform-windows.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 import {NativeStore} from './store.mjs'
 import {admittedHumanSources} from './input-sources.mjs'
@@ -5,6 +8,8 @@ import {maskSpeechText} from './speech-core.mjs'
 import {visible} from './memory-rules.mjs'
 import {accountSourceUid} from './source-context.mjs'
 import {semanticMessageText} from './memory-query.mjs'
+import {qqReplyTurn,qqShortReplyPublication} from './publication-origin.mjs'
+import {preferredReplyStyleHint} from './reply-style.mjs'
 
 const hash=value=>createHash('sha256').update(value).digest('hex')
 const sidOf=agent=>agent?.session?.id??agent?.session?.header?.id??agent?.id??agent?.header?.id??''
@@ -25,9 +30,9 @@ function feedbackTone(text){
 /** The durable loop owns cards and bookkeeping. This adapter supplies real
  * consumed sources, actual prompt boundaries and confirmed output ownership. */
 export class NativeLearningRuntime{
-  constructor({store,loop,legacy,memory,reply_learning,now=Date.now,enabled=()=>true,resolve_context=()=>({}),get_task=()=>null}={}){
+  constructor({store,loop,legacy,memory,reply_learning,profiles,now=Date.now,enabled=()=>true,resolve_context=()=>({}),get_task=()=>null}={}){
     if(!(store instanceof NativeStore)||!loop||typeof now!=='function'||typeof enabled!=='function'||typeof resolve_context!=='function'||typeof get_task!=='function')throw new Error('学习运行时需要同库引擎和可信来源回调')
-    Object.assign(this,{store,loop,legacy,memory,reply_learning,now,enabled,resolveContext:resolve_context,getTask:get_task});this.turns=new Map();this.previews=new Map();this.closed=false;this.last_error=''
+    Object.assign(this,{store,loop,legacy,memory,reply_learning,profiles,now,enabled,resolveContext:resolve_context,getTask:get_task});this.turns=new Map();this.previews=new Map();this.closed=false;this.last_error=''
   }
   _enabled(){return !this.closed&&!this.store.readOnly&&this.enabled()&&this.store.getDocument('settings')?.value.enabled!==false}
   _context(agent,fallback={}){try{return {...fallback,...this.resolveContext({agent})}}catch{return {...fallback}}}
@@ -77,11 +82,12 @@ export class NativeLearningRuntime{
   /** Shared with the closed-maintenance bootstrap. A model still cannot pass
    * source IDs to sources(); only the host supplies its verified capability. */
   _sourceProjection(ids,trusted,bound){
-    const items=[]
+    const items=[],bars=excludedLearningBars(this.store)
     for(const id of [...new Set(ids)]){
       const proof=this.store.db.prepare('SELECT * FROM evidence WHERE id=?').get(id)
       if(!proof){if(trusted.verified_human_source&&trusted.human_source?.id===id)items.push({evidence_id:id,kind:'current_human',text:trusted.human_source.text.slice(0,1800)});continue}
       if(!visible(proof,{...trusted,include_secret:false}))continue
+      if(learningSourceExcluded(this.store,proof,bars,{requireKnown:true}))continue
       const human=bound.has(id)&&proof.source_type==='user'&&proof.direction==='in'
       const registered=proof.visibility==='public'&&proof.direction==='observation'&&proof.source_type==='platform'&&proof.status==='confirmed'&&this.store.db.prepare("SELECT id FROM journal_events WHERE source_type='native_learning' AND json_extract(metadata_json,'$.subtype')='learning_observation' AND (json_extract(metadata_json,'$.evidence_id')=? OR EXISTS(SELECT 1 FROM json_each(metadata_json,'$.evidence_ids') WHERE value=?)) LIMIT 1").get(id,id)
       if(human||registered){const text=(human?proof.text:bodyOf(proof.text,accountSourceUid(this.store,proof.platform))).slice(0,1800);if(text.trim())items.push({evidence_id:id,kind:human?'current_human':'registered_public_read',ref:proof.ref,text})}
@@ -113,10 +119,20 @@ export class NativeLearningRuntime{
     const state=this.turns.get(sid),trusted=this._context(input.agent,{...input.context,session_id:sid}),query=this._query(state,trusted),selection=this.loop.select({query,scene:'当前自然对话'},trusted)
     const example=this.reply_learning?this._attempt(()=>this.reply_learning.reference({query},trusted)):''
     let line=[selection.context,example].filter(Boolean).join('\n')
-    if(!line&&teaching(query))line='【本轮学习】若要学当前梗或说法，先用companion_learning sources取已消费的真实来源，再learn填写含义、适用与避用、正反例和原文片段；结果只算试用，不能自称已验证会用。'
+    if(!line&&teaching(query))line='【本轮学习】若要学当前梗或说法，先用companion_learning sources取已消费的真实来源，再learn填写含义、适用与避用、正反例和原文片段；来源通过校验后可在贴合的场景参考，实际用过才记应用。'
     // General conversation has no reason to carry the top interests on every
     // turn. They are useful only when choosing an autonomous exploration.
     if(!line&&trusted.autonomous&&task?.batch?.kind==='activity.explore')line=this.legacy?.hints({},Object.fromEntries(['platform','persona_platform','conversation_id','session_id','task_id','owner_authorized','autonomous','visibility'].filter(k=>trusted[k]!==undefined).map(k=>[k,trusted[k]])))??''
+    const style=query&&nativeSpeechSettings(this.store).value.enabled?this._attempt(()=>{
+      const approved=preferredReplyStyleHint(this.reply_learning?.styleSamples?.(trusted))
+      if(approved||!this.profiles)return approved
+      const channel=input.platform??trusted.platform
+      const platform=['qq','tieba','bilibili'].includes(channel)?channel:'main'
+      if(this.profiles.enabled?.(platform)===false)return ''
+      const samples=this.profiles.resolve(platform).voice.samples??[]
+      return preferredReplyStyleHint(samples.map(text=>({text})),{source:'persona'})
+    }):''
+    if(style&&line.length+style.length+1<=1000)line=[line,style].filter(Boolean).join('\n')
     this.previews.set(sid,{text:line,selection,trusted,query});this._trim(this.previews)
     return line
   }
@@ -132,7 +148,7 @@ export class NativeLearningRuntime{
     })()
   }
   onEvent(session,event,{context={},task}={}){
-    if(!this._enabled()||!ownEvent(session,event)||session.header?.origin==='subagent')return
+    if(!this._enabled()||!ownEvent(session,event)||isForeignSubagent(session))return
     const sid=sidOf(session),data=event.data??{}
     if(event.type==='turn/start'){this.turns.set(sid,{turn:data.turn,started_at:this.now(),agent:{session},context,sources:[],committed:new Set(),candidate:'',task});this._trim(this.turns);return}
     const state=this.turns.get(sid);if(!state)return
@@ -162,14 +178,19 @@ export class NativeLearningRuntime{
     const target=JSON.parse(row.target_json),meta=JSON.parse(row.metadata_json),receipt=JSON.parse(row.receipt_json)
     if(receipt.source!=='server_receipt'||receipt.accepted!==true||receipt.rejected||!receipt.server_id)return {done:true}
     let sid=target.session_id??'',origin=meta.prepared_in?.task_id??meta.prepared_in?.round_id??''
-    let conversation_id='',actor_uid='',body=row.body,owner_authorized=false,key='publication:'+row.id
+    let conversation_id='',actor_uid='',body=row.body,owner_authorized=false,key='publication:'+row.id,source_at=row.confirmed_at??row.updated_at
     if(row.platform==='qq'){
       if(row.kind!=='qq.send'||target.origin!=='reply')return {done:true}
-      const turn=this.store.db.prepare("SELECT id,target_json,metadata_json FROM actions WHERE kind='qq.turn' AND EXISTS(SELECT 1 FROM json_each(actions.metadata_json,'$.delivery_action_ids') WHERE value=?) ORDER BY created_at DESC LIMIT 1").get(row.id)
+      const turn=qqReplyTurn(this.store,row.id)
       if(!turn)return {done:false}
       const m=JSON.parse(turn.metadata_json)
       if(m.response_kind!=='answer'||m.model_outcome!=='completed'||m.delivery_status!=='delivered')return {done:['failed','unknown'].includes(m.delivery_status)||m.response_kind==='error_notice'}
-      try{body=JSON.parse(body).filter(x=>x.type==='text').map(x=>x.text??x.data?.text??'').join('\n')}catch{return {done:true}}
+      if(m.short_reply_split===true){
+        const publication=qqShortReplyPublication(this.store,turn)
+        if(!publication||publication.source_ref!==row.id)return {done:true}
+        body=publication.text
+        source_at=publication.confirmed_at
+      }else try{body=JSON.parse(body).filter(x=>x.type==='text').map(x=>x.text??x.data?.text??'').join('\n')}catch{return {done:true}}
       sid=JSON.parse(turn.target_json).session_id??sid;origin=turn.id
       conversation_id=target.conversation_id;actor_uid=m.actor?.actor_uid??'';owner_authorized=conversation_id?.startsWith('private:')&&this.store.getPlatformIdentity('qq',actor_uid)?.role==='owner';key='qq-turn:'+turn.id
     }else if(row.platform==='bilibili'){
@@ -182,7 +203,7 @@ export class NativeLearningRuntime{
     }else return {done:true}
     if(!actor_uid&&origin){const incoming=this.store.db.prepare("SELECT target_json FROM actions WHERE kind='activity.incoming' AND platform=? AND json_extract(metadata_json,'$.batch_id')=? ORDER BY created_at DESC").all(row.platform,origin).map(x=>JSON.parse(x.target_json));const same=incoming.filter(x=>row.platform==='bilibili'?x.object_id===target.object_id&&x.parent_reply_id===target.parent_reply_id:x.thread_id===target.thread_id&&x.post_id===target.post_id);const actors=[...new Set(same.map(x=>x.actor_uid).filter(Boolean))];if(actors.length===1)actor_uid=actors[0]}
     if(!body.trim()||!conversation_id)return {done:true}
-    const result=this.loop.recordUsage({key,text:body,source_ref:row.id,source_at:row.confirmed_at??row.updated_at},{platform:row.platform,conversation_id,session_id:sid,actor_uid,owner_authorized,visibility:row.platform==='qq'?'conversation':'public',verified_output:true,output_kind:'publication_receipt',offer_task_id:origin})
+    const result=this.loop.recordUsage({key,text:body,source_ref:row.id,source_at},{platform:row.platform,conversation_id,session_id:sid,actor_uid,owner_authorized,visibility:row.platform==='qq'?'conversation':'public',verified_output:true,output_kind:'publication_receipt',offer_task_id:origin})
     return {done:true,result}
   }
   scanPublications({limit=200}={}){

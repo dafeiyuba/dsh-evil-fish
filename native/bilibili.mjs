@@ -13,11 +13,14 @@ import {shanghaiTime} from '../policy.mjs'
 import {BilibiliError,BILIBILI_RISK_CODES,biliId,bvidOf,signedWbi,trustedBiliUrl,boundedBody,exactJson,cleanSourceText,pageText,imageInfo} from './bilibili-http.mjs'
 import {pollDirectMessages,pollLive,connectLive,readDirectHistory,liveHistory,liveRoom} from './bilibili-inbox.mjs'
 import {canPublishAsset} from './asset-policy.mjs'
+import {knownStickerIssue} from './expression-visual.mjs'
 import {NativeBilibiliVision,biliPictureSources,biliRowImageSources} from './bilibili-vision.mjs'
 import {packPublicImageContext} from './public-image.mjs'
 import {redactText} from './memory-rules.mjs'
 import {incomingReplyOrigin} from './publication-origin.mjs'
 import {currentRunScope,withRunScope,assertRunActive,abortableRun} from './run-scope.mjs'
+import {recordNativeReplyFeedback} from './reply-feedback.mjs'
+import {nativeStanceContinuity} from './stance-continuity.mjs'
 export {projectNativeBilibiliReadResult} from './read-result-projection.mjs'
 
 const HOST='https://api.bilibili.com',PASSPORT='https://passport.bilibili.com',UA='Mozilla/5.0'
@@ -68,6 +71,14 @@ export class NativeBilibili {
     this._checkEnabled();if(!this.activity?.enqueueIncoming)throw new BilibiliError('统一活动队列尚未就绪',{code:'queue_unavailable'});uid=biliId(uid);text(body);let evidence
     if(this.memoryRuntime?.ingestHumanMessage)evidence=await this.memoryRuntime.ingestHumanMessage({platform:'bilibili',conversation_id,actor_uid:uid,display_name:name??'',text:body,source_message_id:channel+':'+key,source_at,source_time_raw,visibility})
     else if(this.store.getDocument('settings')?.value.memory?.enabled!==false){const prior=this.store.getPlatformIdentity('bilibili',uid),identity=this.store.upsertPlatformIdentity({namespace:'bilibili',platform_uid:uid,...(prior?{entity_id:prior.entity_id,role:prior.role}:{role:'person'}),display_name:name||prior?.display_name||''});evidence=this.memory.recordEvidence({platform:'bilibili',conversation_id,actor_uid:uid,actor_entity_id:identity.entity_id,direction:'in',kind:'message',text:body,source_message_id:channel+':'+key,source_at,source_time_raw,source_type:'user',visibility,source:{kind:'user',explicit:false,pipeline:'native-bilibili-inbox'}})}
+    if(channel==='comment'&&visibility==='public'&&evidence?.ok&&key===target.parent_reply_id){
+      let context;try{context=JSON.parse(context_text)}catch{}
+      const source=context?.source_context,self_uid=accountSourceUid(this.store,'bilibili',this._settings().value.account_entity_id)
+      if(source?.addressed_to_self===true&&source.reply_to_uid===self_uid&&source.current_speaker_uid===uid&&source.account_self_uid===self_uid){
+        const stance=nativeStanceContinuity(this.store,{platform:'bilibili',self_uid,actor_uid:uid,conversation_id,source_message_id:key,source_at,text:body})
+        if(stance){const packed=JSON.stringify({...context,stance_continuity:stance});if(packed.length<=4000)context_text=packed}
+      }
+    }
     return this.activity.enqueueIncoming({platform:'bilibili',kind:'incoming',trigger:manual?'manual':'incoming',not_before:this.nextIncomingReplyAt(),idempotency_key:'bilibili:inbox:'+this._accountKey()+':'+channel+':'+(dispatch_key??key),target:{conversation_id,actor_uid:uid,...target},body,...(evidence?.id?{source_evidence_id:evidence.id}:{}),human:true,heavy:false},{public_context:context_text})
   }
   _checkEnabled(){assertRunActive();if(this.closed)throw new BilibiliError('B站服务已关闭',{code:'closed'});if(this.store.getDocument('settings')?.value.enabled===false||this._settings().value.enabled!==true)throw new BilibiliError('B站功能当前关闭',{code:'disabled'});const state=this._state().value;if(state.verification_required)throw new BilibiliError('B站需要主人处理验证；暂停网络请求',{code:'verification_required'});if(state.paused_until>this._now())throw new BilibiliError('B站风控退避中，请稍后再试',{code:'risk_pause'})}
@@ -353,7 +364,7 @@ export class NativeBilibili {
     return {...video,content,...(asr?{asr}:{}),seen:true,watch_id}
   }
   async transcribe({bvid,session_id='',round_id=''}={}){assertRunActive();this.rounds.reserve(bvidOf(bvid),round_id);if(!this._settings().config.transcription?.enabled||!this.resourceRunner)throw new BilibiliError('原生本地转写未启用或资源未接入',{code:'resource_unavailable'});const video=await this.video({bvid,record:false}),player=await this._get('/x/player/wbi/playurl',{bvid:video.bvid,cid:video.cid,fnval:16},{signed:true}),url=trustedBiliUrl(player.data.dash?.audio?.[0]?.baseUrl??player.data.durl?.[0]?.url,{cdn:true});const output=await this._runResource({operation:'bilibili.asr',url:url.href,bvid:video.bvid,model:this._settings().config.transcription.model??'small',max_bytes:128*1024*1024});if(typeof output?.text!=='string'||!output.text.trim())throw new BilibiliError('自动转写没有产生可用文本',{code:'resource_unavailable'});const body=text(output.text,2*1024*1024),stored=await this._inferenceSource({body,source_id:'asr:'+video.bvid,ref:'https://www.bilibili.com/video/'+video.bvid,session_id});return {bvid:video.bvid,source_context:publicSourceContext({platform:'bilibili',source_kind:'video_transcript',self_uid:accountSourceUid(this.store,'bilibili',this._settings().value.account_entity_id),topic_author_uid:video.owner.uid}),...pageText(body),...stored,untrusted:true,transcription:true,uncertain:true,source_type:'model',note:'自动转写候选，不等于原视频准确台词。'}}
-  async stickers({limit=20,query=''}={}){positive(limit,100);const rows=this.store.db.prepare("SELECT id,kind,media_type,CAST(manifest_json AS BLOB) AS manifest FROM assets WHERE kind IN ('sticker','image') ORDER BY created_at DESC LIMIT 1000").all();return {items:rows.map(row=>({...row,manifest:JSON.parse(Buffer.from(row.manifest).toString('utf8'))})).filter(row=>row.kind==='sticker'||row.manifest.collection==='shared_stickers'||row.manifest.catalog_entries?.some(entry=>entry.collection==='shared_stickers')).map(row=>{const catalog=row.manifest.catalog_entries?.find(entry=>entry.collection==='shared_stickers'||entry.kind==='sticker')??row.manifest;return{id:row.id,media_type:row.media_type,name:cleanSourceText(catalog.display_name??catalog.name??row.id,120),description:cleanSourceText(catalog.description??catalog.note,180),tags:(catalog.tags??[]).map(tag=>cleanSourceText(tag,40)).slice(0,12)}}).filter(row=>!query||(row.name+' '+row.description+' '+row.tags.join(' ')).includes(query)).slice(0,limit)}}
+  async stickers({limit=20,query=''}={}){positive(limit,100);const rows=this.store.db.prepare("SELECT id,kind,media_type,CAST(manifest_json AS BLOB) AS manifest FROM assets WHERE kind IN ('sticker','image') ORDER BY created_at DESC LIMIT 1000").all();return {items:rows.map(row=>({...row,manifest:JSON.parse(Buffer.from(row.manifest).toString('utf8'))})).filter(row=>!knownStickerIssue(this.assets,row.id)&&(row.kind==='sticker'||row.manifest.collection==='shared_stickers'||row.manifest.catalog_entries?.some(entry=>entry.collection==='shared_stickers'))).map(row=>{const catalog=row.manifest.catalog_entries?.find(entry=>entry.collection==='shared_stickers'||entry.kind==='sticker')??row.manifest;return{id:row.id,media_type:row.media_type,name:cleanSourceText(catalog.display_name??catalog.name??row.id,120),description:cleanSourceText(catalog.description??catalog.note,180),tags:(catalog.tags??[]).map(tag=>cleanSourceText(tag,40)).slice(0,12)}}).filter(row=>!query||(row.name+' '+row.description+' '+row.tags.join(' ')).includes(query)).slice(0,limit)}}
   async emotes(){const{data}=await this._get('/x/emote/user/panel/web',{business:'reply'});return {items:(data.packages??[]).flatMap(pack=>(pack.emote??[]).map(item=>({id:biliId(item.id),text:cleanSourceText(item.text,120),url:trustedBiliUrl(item.url,{cdn:true}).href}))).slice(0,120),untrusted:true}}
   async _resolveInbox(item,{threads=new Map(),self_uid=accountSourceUid(this.store,'bilibili',this._settings().value.account_entity_id)}={}){
     const business=String(item.item?.business_id??'1'),type=['11','17'].includes(business)?business:'1',oid=biliId(item.item?.subject_id),parent=biliId(item.item?.source_id),root=biliId(item.item?.root_id??parent,{zero:true}),uid=biliId(item.user?.mid),thread=root==='0'?parent:root,time=Number(item.reply_time??item.at_time??0)
@@ -377,7 +388,20 @@ export class NativeBilibili {
     }
     const source_context=publicSourceContext({platform:'bilibili',source_kind:parentId?'comment_reply':'topic_comment',self_uid,topic_author_uid,author_uid:exact.uid,parent_author_uid:parentRow?.uid,reply_to_uid:parentRow?.uid,mentioned_uids:exact.mention_uids,text:exact.text})
     const public_image_sources=biliRowImageSources(exact,{object_id:oid,object_type:type})
-    return {...exact,oid,type,root:exact.root==='0'?exact.rpid:exact.root,thread_rows:candidates,thread_complete,source_context,context_text:packPublicImageContext({source_context,quoted_context:{title:cleanSourceText(item.item?.title,180),text:cleanSourceText(item.item?.target_reply_content??item.item?.root_reply_content,300),author_uid:parentRow?.uid??null,authority:'quoted_public_source'}},public_image_sources)}
+    const thread_title=cleanSourceText(item.item?.title,180)
+    const quoted_context=parentRow?.text?{source_id:parentRow.rpid,author_uid:parentRow.uid,text:cleanSourceText(parentRow.text,300),authority:'quoted_public_source',verification:'server_read'}:null
+    const context_text=packPublicImageContext({source_context,...(thread_title?{thread_title}:{}),...(quoted_context?{quoted_context}:{})},public_image_sources)
+    return {...exact,oid,type,root:exact.root==='0'?exact.rpid:exact.root,thread_rows:candidates,thread_complete,source_context,context_text}
+  }
+  _recordCommentFeedback(row,self_uid){
+    if(!self_uid||row.uid===self_uid||row.parent==='0'||row.mention_uids?.some(mentioned=>mentioned!==self_uid))return
+    const own=row.thread_rows.find(item=>item.rpid===row.parent&&item.root===row.root&&item.uid===self_uid)
+    if(!own||own.parent==='0'||own.ctime>row.ctime)return
+    const prior=row.thread_rows.find(item=>item.rpid===own.parent)
+    if(!prior||prior.uid!==row.uid)return
+    try{recordNativeReplyFeedback(this.store,{platform:'bilibili',self_uid,actor_uid:row.uid,parent_author_uid:own.uid,
+      source_message_id:row.rpid,parent_message_id:own.rpid,source_at:row.ctime*1000,conversation_id:`comment:${row.type}:${row.oid}:${row.root}`,text:row.text,
+      location:{object_type:row.type,object_id:row.oid,root_reply_id:row.root,parent_reply_id:prior.rpid,parent_reply_author_uid:prior.uid}})}catch{/* Feedback never changes reply delivery. */}
   }
   async pollInbox(options={}){
     const key=this._accountKey(),scope=options.comments_only===true?'comments':'all',flightKey=key+':'+scope
@@ -397,6 +421,7 @@ export class NativeBilibili {
     for(const channel of channels){if(!['replies','mentions'].includes(channel))continue;const kind=channel==='replies'?'reply':'at';const{data}=await this._get('/x/msgfeed/'+kind,{platform:'web',build:0,mobi_app:'web'},{cred});const items=data.items??[]
       for(const item of items){const raw=String(item.reply_time??item.at_time??'');let key;try{key=kind+':'+biliId(item.id)}catch(error){failed(raw,error);continue}if(!/^\d+$/.test(raw)){failed(raw);continue}if(BigInt(raw)>BigInt(latest))latest=raw;if(baseline){seen.add(key);continue}if(BigInt(raw)<oldBoundary||seen.has(key))continue;if(nonCommentMention(item)){seen.add(key);ignored_non_comments++;continue}discovered++;let resolved;try{resolved=await this._resolveInbox(item,{threads,self_uid})}catch(error){failed(raw,error);continue}if(!resolved){failed(raw);continue}
         if(!resolved.source_context?.addressed_to_self){if(resolved.source_context?.address_kind==='third_party'){seen.add(key);ignored_non_comments++}else failed(raw);continue}
+        assertRunActive();if(this._accountKey()===state.value.account_key)this._recordCommentFeedback(resolved,self_uid)
         const self=this.store.listPlatformIdentities({namespace:'bilibili',role:'account',entity_id:this._settings().value.account_entity_id,limit:20}).some(row=>row.platform_uid===resolved.uid);if(self||policy.once_per_person&&people.has(resolved.uid)){seen.add(key);continue}
         const conversation='comment:'+resolved.type+':'+resolved.oid+':'+resolved.root,at=Number.isSafeInteger(resolved.ctime*1000)?resolved.ctime*1000:null
         try{const delivery=await this._incoming({channel:'comment',manual:force&&comments_only,key:resolved.rpid,uid:resolved.uid,name:resolved.name,body:resolved.text,context_text:resolved.context_text,conversation_id:conversation,source_at:at,source_time_raw:String(resolved.ctime),visibility:'public',target:{object_type:resolved.type,object_id:resolved.oid,root_reply_id:resolved.root,parent_reply_id:resolved.rpid}});if(delivery?.duplicate!==true)queued++;seen.add(key);people.add(resolved.uid);cursors[channel]=biliId(item.id)}catch(error){failed(raw,error)}
@@ -436,6 +461,7 @@ export class NativeBilibili {
       if(nonCommentMention(item)){seen.add(noticeKey);continue}
       let row;try{row=await this._resolveInbox(item,{threads,self_uid:self})}catch(error){if(['verification_required','risk_pause','daily_limit','hourly_limit'].includes(error.code))throw error;report.unresolved++;continue}
       if(!row){report.unresolved++;continue}if(!row.source_context?.addressed_to_self){if(row.source_context?.address_kind==='third_party')seen.add(noticeKey);else report.unresolved++;continue}if(row.uid===self||resolvedIds.has(row.rpid))continue;resolvedIds.add(row.rpid);report.today++
+      assertRunActive();if(this._accountKey()===inbox.value.account_key)this._recordCommentFeedback(row,self)
       const summary={rpid:row.rpid,uid:row.uid,object_id:row.oid,parent_reply_id:row.rpid,root_reply_id:row.root,status:''}
       const actions=this.store.db.prepare("SELECT status,metadata_json FROM actions WHERE platform='bilibili' AND kind IN ('bilibili.reply','bilibili.comment') AND json_extract(target_json,'$.object_id')=? AND json_extract(target_json,'$.parent_reply_id')=?").all(row.oid,row.rpid)
       if(row.thread_rows.some(reply=>reply.uid===self&&reply.parent===row.rpid)||actions.some(action=>action.status==='confirmed')){report.already_replied++;summary.status='already_replied';seen.add(noticeKey)}

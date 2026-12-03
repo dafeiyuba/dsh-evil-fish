@@ -50,21 +50,16 @@ export class NativeProfileService {
       const own = this._own(platform)
       const effective = own.follow_main ? this.store.getPersonaProfile(own.main_profile_id) : own
       if (!effective || own.follow_main && effective.platform !== 'main') throw new Error('跟随的主人设不存在，请检查人设设置')
+      const traits = copy(effective.traits)
+      delete traits.image_bias
       return { requested_platform: platform, profile_id: own.id, effective_profile_id: effective.id,
         follow_main: own.follow_main, revision: own.revision, effective_revision: effective.revision,
         name: effective.name, self_ref: effective.self_ref, owner_address: effective.owner_address,
-        traits: copy(effective.traits), voice: copy(effective.voice), body_md: effective.body_md }
+        traits, voice: copy(effective.voice), body_md: effective.body_md }
     })
   }
 
   ownProfile(platform = 'main') { return copy(this._own(platform)) }
-
-  enabled(platform) {
-    platformName(platform)
-    if(platform==='main')return true
-    const id=this.store.getDocument('settings')?.value.platform_document_ids?.[platform]??platform
-    return this.store.getDocument(id)?.value.persona_enabled!==false
-  }
 
   render(platform = 'main') {
     const profile = this.resolve(platform)

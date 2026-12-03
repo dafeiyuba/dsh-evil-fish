@@ -1,3 +1,4 @@
+import {isForeignSubagent} from './platform-windows.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 import {NativeStore} from './store.mjs'
 import {detectUserTone} from './hormone.mjs'
@@ -27,9 +28,9 @@ function recordedMood(text){
 
 /** Shared numeric background only. State does not prescribe a conversational
  * stance, wording, topic or permission; rendering does not change its ledger. */
-export function composeAffectContext(moodText,preview){
+export function composeAffectContext(moodText,preview,{current=false}={}){
   const mood=recordedMood(moodText)
-  const keys=preview?.enabled&&preview.mode==='active'?preview.keys??[]:[]
+  const keys=preview?.enabled&&preview.mode==='active'?(current?preview.active:preview.keys)??[]:[]
   const physiology=Object.fromEntries(['stress','energy','reward','boredom'].filter(key=>keys.includes(key)&&stateValue(preview.values?.[key])).map(key=>[key,Math.round(preview.values[key])]))
   if(!mood&&!Object.keys(physiology).length)return ''
   const line='【状态】'+stringifyJson({scope:'shared',...(mood?{mood}:{}),...(Object.keys(physiology).length?{physiology}:{})})
@@ -58,9 +59,9 @@ export class NativeAffectRuntime{
     this.request(agent,{turn,step:this.positions.get(sid)?.step??1})
     for(const source of admittedHumanSources({store:this.store,agent,messages,context,task,memory,qq}))this._record({kind:'human',key:source.key,session_id:sid,turn,platform:platformOf(source.platform),tone:detectUserTone(source.text)??'neutral',at:this.now()})
   }
-  context(input={}){
+  context(input={},options={}){
     if(this.closed||input.context?.memory_only)return ''
-    const mood=this.mood?.context(input)??'',preview=this.hormone.preview(),line=composeAffectContext(mood,preview),sid=sidOf(input.agent)
+    const mood=this.mood?.context(input)??'',preview=this.hormone.preview(),line=composeAffectContext(mood,preview,options),sid=sidOf(input.agent)
     if(sid){this.previews.set(sid,{text:line,preview});this._trim(this.previews)}
     return line
   }
@@ -84,7 +85,7 @@ export class NativeAffectRuntime{
     })()
   }
   onEvent(session,event,{context={},task}={}){
-    if(!this._enabled()||!event||session?.header?.origin==='subagent')return
+    if(!this._enabled()||!event||isForeignSubagent(session))return
     const sid=sidOf(session),data=event.data??{}
     if(!sid||integer(event.seq)&&event.seq<(session.inheritedEventCount??0))return
     const platform=platformOf(context.platform),eventKey='sdk:'+sid+':'+(integer(event.seq)?event.seq:hash(JSON.stringify([event.type,data.turn,data.step,data.callId,data.message?.toolCallId,data.message?.id,event.time])))

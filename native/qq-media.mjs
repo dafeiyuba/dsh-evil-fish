@@ -17,6 +17,8 @@ const privateIP=address=>{
   const [a,b]=ip.split('.').map(Number)
   return a===0||a===10||a===127||a===169&&b===254||a===172&&b>=16&&b<=31||a===192&&b===168||a===100&&b>=64&&b<=127||a>=224||a===198&&(b===18||b===19)
 }
+const officialQQMediaHosts=new Set(['multimedia.nt.qq.com.cn','multimedia.nt.qq.com','gchat.qpic.cn','c2cpicdw.qpic.cn'])
+export const officialQQMediaHost=host=>officialQQMediaHosts.has(host)
 export function imageType(bytes){
   if(bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))return 'image/png'
   if(bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return 'image/jpeg'
@@ -59,13 +61,18 @@ function mediaType(bytes,kind,fallback){
 /** Bounded, redirect-checked and DNS-pinned download. No local-file or command
  * interpretation exists. An explicit native private-host setting is required
  * for a local NapCat media endpoint. */
-export async function downloadQQMedia({url,max_bytes=20*1024*1024,allow_private_hosts=false,timeout_ms=30000}){
+export async function downloadQQMedia({url,max_bytes=20*1024*1024,allow_private_hosts=false,official_tencent_media=false,timeout_ms=30000}){
   const deadline=Date.now()+timeout_ms
   for(let hops=0,current=url;hops<=3;hops++){
     const parsed=new URL(current)
     if(!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password)throw new Error('媒体下载只允许无身份信息的HTTP/HTTPS链接')
     const hostname=parsed.hostname.replace(/^\[|\]$/g,''),addresses=isIP(hostname)?[{address:hostname,family:isIP(hostname)}]:await lookup(hostname,{all:true,verbatim:true})
-    if(!addresses.length||!allow_private_hosts&&addresses.some(item=>privateIP(item.address)))throw new Error('媒体下载目标被私网围栏拒绝')
+    // Some local DNS proxies return a benchmark-range address for public CDN
+    // hosts. Keep the original HTTPS hostname and certificate verification,
+    // and check the same narrow exception again after every redirect.
+    const officialProxy=official_tencent_media&&parsed.protocol==='https:'&&!parsed.port&&officialQQMediaHost(hostname)
+    const denied=item=>privateIP(item.address)&&!(officialProxy&&item.family===4&&/^198\.(?:18|19)\./.test(item.address))
+    if(!addresses.length||(!allow_private_hosts||official_tencent_media)&&addresses.some(denied))throw new Error('媒体下载目标被私网围栏拒绝')
     const address=addresses[0],remaining=deadline-Date.now()
     if(remaining<=0)throw new Error('媒体下载超时')
     const response=await new Promise((resolve,reject)=>{
@@ -102,7 +109,7 @@ export class NativeQQMedia {
     if(image&&!imageType(bytes))throw new Error('媒体不是已验证图片')
     return {...value,bytes,media_type:row.media_type}
   }
-  async resolve(ref,{call,settings={}}){
+  async resolve(ref,{call,settings={},official_tencent_media=false}){
     this.ready();let file=ref.file??'',url=ref.url,media_type='application/octet-stream',bytes,cache_source=false
     const max_bytes=Math.max(1,settings.inbound_file_max_bytes||20*1024*1024)
     if(file.startsWith('base64://'))bytes=boundedBase64(file.slice(9),max_bytes)
@@ -115,7 +122,10 @@ export class NativeQQMedia {
       else if(typeof data?.file==='string'&&data.file.startsWith('base64://'))bytes=boundedBase64(data.file.slice(9),max_bytes)
       else if(ref.kind==='image'&&typeof data?.file==='string'&&data.file.startsWith('/')&&this.bridge_cache_reader){const cached=await this.bridge_cache_reader({bridge_file:data.file,kind:'image',max_bytes});if(!(cached?.bytes instanceof Uint8Array))throw new Error('OneBot缓存未返回可核验的真实图片字节');bytes=Buffer.from(cached.bytes);cache_source=true}
     }
-    if(!bytes&&url){const downloaded=await this.download({url,max_bytes,allow_private_hosts:settings.allow_private_hosts===true});bytes=downloaded.bytes;media_type=downloaded.media_type}
+    if(!bytes&&url){
+      const downloaded=await this.download({url,max_bytes,allow_private_hosts:!official_tencent_media&&settings.allow_private_hosts===true,...(official_tencent_media?{official_tencent_media:true}:{})})
+      bytes=downloaded.bytes;media_type=downloaded.media_type
+    }
     if(!bytes)throw new Error('媒体未提供可下载字节；本地路径需先登记为原生资源')
     bytes=Buffer.from(bytes);if(!bytes.length||bytes.length>max_bytes)throw new Error('媒体为空或超过入站限制')
     media_type=mediaType(bytes,ref.kind,media_type)

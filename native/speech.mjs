@@ -1,3 +1,4 @@
+import {isForeignSubagent} from './platform-windows.mjs'
 import { createHash } from 'node:crypto'
 import { NativeStore } from './store.mjs'
 import { isPlainObject,stringifyJson } from './contracts.mjs'
@@ -15,16 +16,23 @@ const structured=text=>/(?:只|仅|严格|按.{0,10}(?:格式|结构)).{0,24}(?:
 const KINDS=new Set(['qq.send','tieba.reply','tieba.post','tieba.message','bilibili.comment','bilibili.reply','bilibili.dynamic'])
 const proof=receipt=>receipt?.accepted===true&&receipt.source==='server_receipt'&&receipt.rejected!==true&&(receipt.code===undefined||receipt.code===0)&&typeof receipt.server_id==='string'&&receipt.server_id.trim()&&!/^(?:0|-1|null|undefined)$/i.test(receipt.server_id)
 
+export function nativeSpeechSettings(store,document_id){
+  const settings=store.getDocument('settings')?.value
+  const doc=store.getDocument(document_id??settings?.speech_document_id??'speech')
+  if(doc&&doc.type!=='speech')throw new Error('自然表达文档类型不符')
+  return {doc,value:{...SPEECH_DEFAULTS,...doc?.value,enabled:settings?.enabled!==false&&(doc?.value.enabled??SPEECH_DEFAULTS.enabled)}}
+}
+
 /** Anonymous surface-pattern cache only. Never rewrites, rejects, resends or
  * scores a publication, and never stores generated text or contact identifiers. */
 export class NativeSpeech {
   constructor(options={}){
     fields(options,['store','now','document_id','state_document_id','cursor_key'])
     if(!(options.store instanceof NativeStore))throw new Error('NativeSpeech必须显式使用NativeStore')
-    this.store=options.store;this.now=options.now??this.store.now;this.document_id=options.document_id??'speech';this.state_document_id=options.state_document_id??'speech-state';this.cursor_key=options.cursor_key??'native:speech:cursor';this.turns=new Map()
+    this.store=options.store;this.now=options.now??this.store.now;this.document_id=options.document_id;this.state_document_id=options.state_document_id??'speech-state';this.cursor_key=options.cursor_key??'native:speech:cursor';this.turns=new Map()
   }
   _now(){const value=this.now();if(!isTime(value))throw new Error('表达缓存时钟无效');return value}
-  _settings(){const doc=this.store.getDocument(this.document_id);if(doc&&doc.type!=='speech')throw new Error('自然表达文档类型不符');return {doc,value:{...SPEECH_DEFAULTS,...doc?.value,enabled:this.store.getDocument('settings')?.value.enabled!==false&&(doc?.value.enabled??true)}}}
+  _settings(){return nativeSpeechSettings(this.store,this.document_id)}
   _state(){const doc=this.store.getDocument(this.state_document_id);if(doc&&doc.type!=='speech_state')throw new Error('表达指纹文档类型不符');return {doc,value:doc?.value??{version:1,buckets:[]}}}
   _scope({platform='main',context={},agent}={}){
     if(context.memory_only)return null
@@ -97,7 +105,7 @@ export class NativeSpeech {
   }
   on_event(session,event){
     const config=this._settings(),settings=config.value,sid=sidOf(session);if(!sid)return
-    if(this.store.readOnly||!settings.enabled||!settings.repetition_hints||session?.header?.origin==='subagent'){this.turns.delete(sid);return}
+    if(this.store.readOnly||!settings.enabled||!settings.repetition_hints||isForeignSubagent(session)){this.turns.delete(sid);return}
     if(event.type==='turn/start'){this.turns.set(sid,{turn:event.data?.turn,settings_revision:config.doc?.revision??0,had_user:false,internal:false,structured:false,candidate:''});if(this.turns.size>512)this.turns.delete(this.turns.keys().next().value);return}
     const state=this.turns.get(sid);if(!state)return
     if(state.settings_revision!==(config.doc?.revision??0)){this.turns.delete(sid);return}
