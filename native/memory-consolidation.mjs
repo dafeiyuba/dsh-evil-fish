@@ -187,8 +187,8 @@ export class NativeMemoryConsolidation {
       if(!selection){this._put(STATE,state);return {queued:false,status:'no_new_sources',model_calls:0}}
       // UTF-8 bytes are a conservative source token bound; retain the existing
       // model/output settings and charge this through the ordinary reservation.
-      const p=this._policy(),estimated_tokens=4000+Buffer.byteLength(selection.payload)+(p.model?.max_output_tokens??1800),budget=this.activity.budget.status()
-      status=estimated_tokens>(p.budget?.max_task_tokens??30000)?'task_budget':budget.tokens+budget.reserved_tokens+estimated_tokens>budget.daily_token_limit||budget.autonomous_wakes>=budget.daily_wake_limit?'budget':this.activity.moneyBudgetEnabled()&&this.activity.money.status().remaining_nano<=0?'money_budget':null
+      const estimated_tokens=4000+Buffer.byteLength(selection.payload),budget=this.activity.budget.status()
+      status=budget.autonomous_wakes>=budget.daily_wake_limit?'budget':this.activity.moneyBudgetEnabled()&&this.activity.money.status().remaining_nano<=0?'money_budget':null
       if(status){this._put(STATE,state);return {queued:false,status,model_calls:0}}
       const {domain,cutoff,sources,max_chars}=selection,platform=PLATFORMS.includes(domain.platform)?domain.platform:'qq'
       const result=this.activity.enqueue({platform,kind:'maintenance',trigger:'autonomous',human:false,heavy:true,estimated_tokens,

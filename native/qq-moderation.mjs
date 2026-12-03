@@ -2,6 +2,8 @@
 import {createHash,createHmac,randomBytes} from 'node:crypto'
 import {isPlainObject,stringifyJson} from './contracts.mjs'
 export const QQ_MAX_MUTE_SECONDS=30*86400
+export const QQ_DEFAULT_MUTE_SECONDS=600
+const COMMAND_TTL_MS=120000
 const hash=value=>createHash('sha256').update(value).digest('hex')
 const canonical=value=>Array.isArray(value)?value.map(canonical):isPlainObject(value)?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value
 const encode=value=>stringifyJson(canonical(value))
@@ -75,7 +77,7 @@ export function validateModerationStateProof(action,proof,{historical=false,now=
 
 export class NativeQQModeration{
   constructor(qq){this.qq=qq;this.key=randomBytes(32);this.resolutions=new Map()}
-  _request(source){const policy=this.qq.settings().qq?.moderation;return parseModerationRequest(source.text,{conversation_id:moderationConversation(source,policy),bot_uid:this.qq.self_uid,mention_uids:source.mention_uids??[],default_duration_seconds:Math.min(policy?.default_duration_seconds??600,policy?.max_duration_seconds??QQ_MAX_MUTE_SECONDS)})}
+  _request(source){return parseModerationRequest(source.text,{conversation_id:moderationConversation(source,{allowed_group_uids:this.qq.moderationGroups()}),bot_uid:this.qq.self_uid,mention_uids:source.mention_uids??[],default_duration_seconds:QQ_DEFAULT_MUTE_SECONDS})}
   request(source){return this._request(source)}
   _resolutionKey(source){return hash(encode([source.platform,source.session_id,source.source_scope,source.text]))}
   rememberMembers(source,conversation_id,query,items){
@@ -85,7 +87,6 @@ export class NativeQQModeration{
   }
   intent(source){const request=this._request(source);if(!request)return null;const saved=this.resolutions.get(this._resolutionKey(source)),member_uid=request.member_uid??(saved&&this.qq._now()-saved.at<=120000?saved.member_uid:null);if(!member_uid)return null;const{member_selector,...intent}=request;return{...intent,member_uid}}
   _mac(value){return createHmac('sha256',this.key).update(encode(value)).digest('hex')}
-  _policy(){const q=this.qq,cfg=q.settings(),policy=cfg.qq?.moderation;if(cfg.enabled!==true||q.store.getDocument('settings')?.value.enabled===false||!policy?.enabled||q.account_mismatch||!uid(q.self_uid))throw deny('QQ禁言功能未启用或当前账号尚未核验');return policy}
   _source(context){
     if(context.autonomous===true||!['qq','harness'].includes(context.platform)||context.can_moderate_group!==true)throw deny('禁言只接受本轮真实管理员明确指令，不接受自主或其他平台权限')
     const source=context.platform==='qq'?this.qq.moderationSource(context.session_id,{agent:this.qq.sessions.get?.(context.session_id)}):this.qq.local_moderation_source?.({session_id:context.session_id})
@@ -93,20 +94,22 @@ export class NativeQQModeration{
     return source
   }
   _check(intent,source,{queued=false}={}){
-    const q=this.qq,p=this._policy();if(!p.allowed_group_uids?.includes(intent.conversation_id.slice(6)))throw deny('该群未在禁言允许名单中')
-    if(intent.duration_seconds>(p.max_duration_seconds??QQ_MAX_MUTE_SECONDS))throw deny('禁言时长超过本机配置上限')
+    const q=this.qq
+    if(q.settings().enabled!==true||q.store.getDocument('settings')?.value.enabled===false||q.account_mismatch||!uid(q.self_uid))throw deny('QQ未启用或当前账号尚未核验')
+    if(!q.allowsModerationGroup(intent.conversation_id))throw deny('当前设置未开放该群')
     if(intent.member_uid===q.self_uid||intent.member_uid===source.actor_uid||q._admin(intent.member_uid)||source.platform==='harness'&&q.store.listPlatformIdentities({namespace:'qq',entity_id:source.actor_entity_id,limit:100}).some(row=>row.platform_uid===intent.member_uid))throw deny('不能禁言或解禁机器人、配置的bot管理员及命令发起者本人')
     if(source.platform==='qq'){
-      if(!q._admin(source.actor_uid))throw deny('发起者不在当前bot管理员配置中')
+      if(!q._admin(source.actor_uid))throw deny('发起者不是当前配置的主人')
+      if(source.conversation_id.startsWith('group:')&&source.conversation_id!==intent.conversation_id)throw deny('群内指令只管理当前群')
       const job=q._job(source.inbound_id),turn=q._job(source.turn_id),meta=job?.metadata
       if(job?.kind!=='qq.inbound'||!meta?.direct_moderation_source||meta.moderation_text!==source.text||job.target.session_id!==source.session_id||job.target.conversation_id!==source.conversation_id||meta.actor_uid!==source.actor_uid||meta.source_message_id!==source.source_message_id||turn?.kind!=='qq.turn'||turn.metadata.source_consumed!==true||turn.metadata.actor?.actor_uid!==source.actor_uid||turn.target.session_id!==source.session_id||q.turns.get(source.session_id)?.id!==source.turn_id)throw deny('原始管理员命令已变化或不属于当前QQ回合')
     }else{
       const identity=q.store.getPlatformIdentity('harness',source.actor_uid),entity=identity&&q.store.getEntity(identity.entity_id)
-      if(p.allow_local_owner!==true||source.actor_uid!=='local-owner'||source.conversation_id!=='local-owner'||identity?.role!=='owner'||identity.entity_id!==source.actor_entity_id||entity?.metadata.owner_confirmed!==true)throw deny('本机主人禁言入口未启用或身份未明确确认')
+      if(source.actor_uid!=='local-owner'||source.conversation_id!=='local-owner'||identity?.role!=='owner'||identity.entity_id!==source.actor_entity_id||entity?.metadata.owner_confirmed!==true)throw deny('本机主人身份未明确确认')
     }
     const parsed=this.intent(source)
     if(!sameIntent(intent,parsed))throw deny('目标、群号或时长与本轮原始明确命令不一致')
-    if(queued&&(!at(source.issued_at)||q._now()-source.issued_at>(p.command_ttl_ms??120000)||q._now()<source.issued_at))throw deny('原禁言指令已过期，请重新明确发出命令；不会补发')
+    if(queued&&(!at(source.issued_at)||q._now()-source.issued_at>COMMAND_TTL_MS||q._now()<source.issued_at))throw deny('原禁言指令已过期，请重新明确发出命令；不会补发')
     return parsed
   }
   async prepare(input,context={}){

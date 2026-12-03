@@ -316,6 +316,52 @@ export class NativeStore {
   _now() { return time(this.now(), '存储时钟') }
   _open() { if (this.closed) throw new Error('NativeStore已关闭') }
   _write() { this._open(); if (this.readOnly) throw new Error('只读NativeStore不能写入') }
+  ensureActivityQueryIndexes() {
+    this._write()
+    // Optional indexes can also be added after restoring an older native backup.
+    this.transaction(() => this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_activity_recent ON actions(updated_at DESC,created_at,id)
+        WHERE kind IN ('activity.explore','activity.incoming','activity.chat','activity.maintenance');
+      CREATE INDEX IF NOT EXISTS idx_activity_status ON actions(status,platform,created_at,id)
+        WHERE kind IN ('activity.explore','activity.incoming','activity.chat','activity.maintenance');
+      CREATE INDEX IF NOT EXISTS idx_explore_platform_recent ON actions(platform,updated_at DESC)
+        WHERE kind='activity.explore';
+      CREATE INDEX IF NOT EXISTS idx_tieba_incoming_evidence ON actions(source_evidence_id)
+        WHERE platform='tieba' AND kind='activity.incoming';
+      CREATE INDEX IF NOT EXISTS idx_tieba_public_peer_evidence ON evidence(actor_uid,source_at DESC)
+        WHERE platform='tieba' AND direction='in' AND source_type='user' AND visibility='public';
+      CREATE INDEX IF NOT EXISTS idx_action_prepared_round ON actions(json_extract(metadata_json,'$.prepared_in.round_id'))
+        WHERE json_extract(metadata_json,'$.prepared_in.round_id') IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_model_reservation_day ON actions(json_extract(metadata_json,'$.day'))
+        WHERE kind='model.reservation';
+      CREATE INDEX IF NOT EXISTS idx_model_money_day ON actions(json_extract(metadata_json,'$.day'))
+        WHERE kind='model.money';
+      CREATE INDEX IF NOT EXISTS idx_journal_source ON journal_events(source_type);
+      DROP INDEX IF EXISTS idx_budget_override_source;
+      CREATE INDEX IF NOT EXISTS idx_tieba_thread_read_time ON journal_events(recorded_at DESC)
+        WHERE source_type='native_tieba' AND json_extract(metadata_json,'$.subtype')='thread_read';
+      CREATE INDEX IF NOT EXISTS idx_tieba_daily_counter_day ON journal_events(json_extract(metadata_json,'$.day'))
+        WHERE platform='tieba' AND json_extract(metadata_json,'$.subtype')='tieba_daily_counters';
+      CREATE INDEX IF NOT EXISTS idx_tieba_image_upload_history ON journal_events(json_extract(metadata_json,'$.asset_id'),source_at DESC)
+        WHERE platform='tieba' AND json_extract(metadata_json,'$.subtype')='image_upload_attempt';
+      CREATE INDEX IF NOT EXISTS idx_activity_report_batch ON journal_events(json_extract(metadata_json,'$.batch_id'))
+        WHERE json_extract(metadata_json,'$.batch_id') IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_activity_report_round ON journal_events(json_extract(metadata_json,'$.round_id'))
+        WHERE json_extract(metadata_json,'$.round_id') IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_activity_manual_request ON journal_events(json_extract(metadata_json,'$.task_id'))
+        WHERE source_type='native_activity' AND json_extract(metadata_json,'$.event_name')='activity.requested_manually';
+      CREATE INDEX IF NOT EXISTS idx_learning_review_batches ON journal_events(source_at DESC)
+        WHERE source_type='native_learning_loop' AND json_extract(metadata_json,'$.subtype')='review_batch';
+      CREATE INDEX IF NOT EXISTS idx_learning_observation_time ON journal_events(source_at DESC)
+        WHERE source_type='native_learning' AND json_extract(metadata_json,'$.subtype')='learning_observation';
+      CREATE INDEX IF NOT EXISTS idx_people_native_incoming ON journal_events(event_type,id)
+        WHERE event_type='interaction' AND direction='in' AND source_type GLOB 'native_*';
+      CREATE INDEX IF NOT EXISTS idx_people_import_journal ON journal_events(id)
+        WHERE json_extract(metadata_json,'$.statistics_origin') IN ('imported_interaction','imported_evidence');
+      CREATE INDEX IF NOT EXISTS idx_people_evidence ON evidence(id)
+        WHERE direction IN ('in','out') OR kind='receipt';
+    `))
+  }
   close() { if (this.closed) return; if (this._depth) throw new Error('事务执行中不能关闭NativeStore'); this.db.close(); this.closed = true;const handles=OPEN_NATIVE_STORES.get(this.file);handles?.delete(this);if(!handles?.size)OPEN_NATIVE_STORES.delete(this.file) }
 
   transaction(callback) {

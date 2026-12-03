@@ -1,3 +1,5 @@
+import {encodePersonalBlacklist,encodeTopicWithMention,readPersonalBlacklistPermission} from './tieba-http.mjs'
+import {learningBarExcluded} from './learning-source-policy.mjs'
 import {semanticMessageText} from './memory-query.mjs'
 /** Native Tieba service. Pure protocol adaptation attribution is in tieba-http.mjs.
  * No vendor module, legacy path, credential file, shell transport or standalone scheduler is loaded.
@@ -6,7 +8,7 @@ import {createHash,randomUUID} from 'node:crypto'
 import {isDeepStrictEqual} from 'node:util'
 import {NativeStore} from './store.mjs'
 import {NativeRoundPolicy} from './round-policy.mjs'
-import {tiebaEmotes,checkedTiebaEmotes,assertTiebaPublishableBody,compileTiebaMedia,compileTiebaTopicParagraphs,compileTiebaWebMedia,compileTiebaWapMedia,parseTiebaWapPictureUpload,parseWapUploadAppPicture,matchesTiebaMedia,verifyTiebaReadbackImage} from './tieba-media.mjs'
+import {tiebaEmotes,checkedTiebaEmotes,assertTiebaPublishableBody,compileTiebaMedia,compileTiebaFloorMention,compileTiebaReplyLineBreaks,compileTiebaTopicParagraphs,compileTiebaWebMedia,compileTiebaWapMedia,parseTiebaWapPictureUpload,parseWapUploadAppPicture,matchesTiebaMedia,verifyTiebaReadbackImage} from './tieba-media.mjs'
 import {stripTiebaReplyPrefix} from './tieba-content.mjs'
 import {encodeTiebaAppMediaReply} from './tieba-app-media.mjs'
 import {accountSourceUid,publicSourceContext,attributePublicRows,renderPublicSource,explicitSourceReplyUid} from './source-context.mjs'
@@ -21,6 +23,7 @@ import {selectTiebaMedia,compactTiebaMediaHint} from './tieba-media-selection.mj
 import {createTiebaCurlFetcher} from './tieba-curl.mjs'
 import {NativeTiebaInbox} from './tieba-inbox.mjs'
 import {NativeTiebaReplies} from './tieba-replies.mjs'
+import {tiebaContextRecord} from './tieba-incoming.mjs'
 import {assertTiebaActionTarget,tiebaBarRepliesIgnored,tiebaReplyPaused,tiebaThreadReplyPaused,tiebaDeclaredAnswerAllowed} from './tieba-target.mjs'
 import {NativeTiebaAtmosphere,canonicalBar} from './tieba-atmosphere.mjs'
 import {tiebaConversationSevenState,directPersonalInsult} from './tieba-conversation-style.mjs'
@@ -29,9 +32,13 @@ import {NativeTiebaMentions} from './tieba-mentions.mjs'
 import {NativeTiebaVision,tiebaRowImageSources} from './tieba-vision.mjs'
 import {NativeExpressionVisual} from './expression-visual.mjs'
 import {maskSpeechText} from './speech-core.mjs'
+import {nativeSpeechSettings} from './speech.mjs'
+import {TIEBA_FACT_CONTINUITY_ERROR,tiebaFactContinuityIssue} from './tieba-fact-continuity.mjs'
+import {parseTiebaForumRole} from './tieba-http.mjs'
+import {readTiebaPublicEvents,tiebaEventsForIncoming,tiebaPrivateOperatorDisclosure,TIEBA_PRIVATE_OPERATOR_ERROR} from './tieba-public-events.mjs'
 import {decodeTiebaPublicText,tiebaThreadUsesEncryptedReplies} from './tieba-encoded-text.mjs'
 import {currentRunScope,withRunScope,assertRunActive,abortableRun} from './run-scope.mjs'
-import {TIEBA_READ_MAX_CHARS} from './read-contracts.mjs'
+import {TIEBA_DARK_HUMOR_REPLY_GUIDE,TIEBA_READ_MAX_CHARS} from './read-contracts.mjs'
 export {projectNativeTiebaReadToolResult} from './read-result-projection.mjs'
 import {TiebaError,TIEBA_HOST,TIEBA_APP,TIEBA_UA,tiebaId,exactTiebaJson,trustedTiebaUrl,appSignature,pcSignature,parseBarHtml,parsePcBar,parseThreadHtml,encodePageRequest,encodeSubRequest,parsePagePosts,parseSubPosts,pbFields,parseAddReceipt,outboundAllowed} from './tieba-http.mjs'
 
@@ -138,10 +145,9 @@ export class NativeTieba{
     const sid=context.session_id??agent?.session?.header?.id??agent?.session?.id??'',recent=this.readContexts.get(sid),incoming=task?.batch?.kind==='activity.incoming'?task.batch.tasks:[],bars=[...new Map(incoming.map(row=>{try{return [canonicalBar(row.target.bar),row.target.bar]}catch{return ['',null]}}).filter(([key])=>key)).values()]
     if(incoming.length&&bars.length!==1)return ''
     const bar=bars[0]??recent?.bar;if(!bar)return ''
-    const same=recent&&canonicalBar(recent.bar)===canonicalBar(bar)?recent:null,actors=[...new Set(incoming.map(row=>row.target.actor_uid).filter(Boolean))],manualActors=!task?.batch?same?.reply_actor_uids??[]:[],actor=actors.length===1?actors[0]:!incoming.length&&manualActors.length===1?manualActors[0]:'',retaliation=actor&&(incoming.length?incoming.filter(row=>row.target.actor_uid===actor).some(row=>directPersonalInsult(row.body)):directPersonalInsult(same?.reply_actor_texts?.[actor])),cadence=retaliation?tiebaConversationSevenState({store:this.store,actor_uid:actor,now:this._now()}).context:'',thread_id=incoming[0]?.target.thread_id??same?.thread_id??'',query=(incoming.length?incoming.map(row=>semanticMessageText(row.body??'',{platform:'tieba',conversation_id:row.target.conversation_id})).join(' '):same?.query??'').replace(/[\0\r\n]/g,' ').slice(0,4000),atmosphere=incoming.length&&!query.trim()?'':this.atmosphere.styleContext({bar,thread_id,query,max_chars:cadence?160:300}),line=[atmosphere,cadence].filter(Boolean).join('\n')
-    if(!line)return ''
-    const starts=this.store.db.prepare("SELECT CAST(body AS BLOB) bytes FROM actions WHERE platform='tieba' AND kind='tieba.reply' AND status='confirmed' AND json_extract(target_json,'$.bar') IN (?,?) ORDER BY confirmed_at DESC LIMIT 5").all(bar,canonicalBar(bar)).map(row=>Buffer.from(row.bytes).toString('utf8').replace(/\s+/g,' ').slice(0,5)),unique=[...new Set(starts)].slice(0,3),tail=unique.length?'【本吧已发开头·统计】'+JSON.stringify(unique)+'（历史原文）':''
-    return line+(tail&&line.length+tail.length+1<=360?'\n'+tail:'')
+    const same=recent&&canonicalBar(recent.bar)===canonicalBar(bar)?recent:null,actors=[...new Set(incoming.map(row=>row.target.actor_uid).filter(Boolean))],manualActors=!task?.batch?same?.reply_actor_uids??[]:[],actor=actors.length===1?actors[0]:!incoming.length&&manualActors.length===1?manualActors[0]:'',retaliation=actor&&(incoming.length?incoming.filter(row=>row.target.actor_uid===actor).some(row=>directPersonalInsult(row.body)):directPersonalInsult(same?.reply_actor_texts?.[actor])),cadence=retaliation?tiebaConversationSevenState({store:this.store,actor_uid:actor,now:this._now()}).context:'',thread_id=incoming[0]?.target.thread_id??same?.thread_id??'',query=(incoming.length?incoming.map(row=>semanticMessageText(row.body??'',{platform:'tieba',conversation_id:row.target.conversation_id})).join(' '):same?.query??'').replace(/[\0\r\n]/g,' ').slice(0,4000),atmosphere=incoming.length&&!query.trim()?'':this.atmosphere.styleContext({bar,thread_id,query,max_chars:cadence?160:300})
+    const forumVoice=!task?.batch&&same?.thread_id&&canonicalBar(bar)==='地狱笑话'?TIEBA_DARK_HUMOR_REPLY_GUIDE:''
+    return [forumVoice,atmosphere,cadence].filter(Boolean).join('\n')
   }
   _assertRun(scope){assertRunActive((arguments.length?scope:currentRunScope())??null)}
   _settings(){const id=this.store.getDocument('settings')?.value.platform_document_ids?.tieba??'tieba',doc=this.store.getDocument(id);if(doc&&(doc.type!=='platform_settings'||doc.value.platform!=='tieba'))throw new Error('贴吧原生设置类型错误');return {id,revision:doc?.revision??0,value:doc?.value??{platform:'tieba',enabled:false},config:doc?.value.tieba??{}}}
@@ -156,7 +162,7 @@ export class NativeTieba{
   }
   _journal(subtype,metadata={},options={}){this._assertRun();const key='tieba:'+subtype+':'+(options.event_key??sha(stringifyJson([metadata,this._now()])));return this.store.appendJournalEvent({id:'journal-'+sha(key),event_key:key,event_type:options.event_type??'log',platform:'tieba',direction:options.direction??'state',status:options.status??'recorded',visibility:options.visibility??'owner',text:options.text??'',ref:options.ref??'',source_at:this._now(),source_type:'native_tieba',recorded_at:this._now(),metadata:{subtype,...metadata}})}
   _pause(reason,{captcha=false,code=null}={}){const until=this._now()+Math.max(60000,this._settings().config.requests?.breaker_ms??30*60000);this._saveState({paused_until:until,verification_required:this._state().value.verification_required===true||captcha||code===5,verification_reason:reason});return until}
-  async _http(input,{method='GET',body,cred,content_type,write=false,onWrite,diagnostic=false,owner_login=false,official_page_check=false,max_bytes=8*1024*1024,protobuf=false,referer}={}){
+  async _http(input,{method='GET',body,cred,content_type,write=false,onWrite,diagnostic=false,owner_login=false,official_page_check=false,roleProbe=false,bawu=false,max_bytes=8*1024*1024,protobuf=false,referer}={}){
     const scope=currentRunScope();this._assertRun(scope)
     const url=trustedTiebaUrl(input),pageCheck=official_page_check&&owner_login&&diagnostic&&!write&&url.hostname==='tieba.baidu.com'&&(method==='GET'&&url.pathname==='/f'||method==='POST'&&url.pathname==='/c/f/frs/page_pc');if(owner_login&&!diagnostic||diagnostic&&!(method==='GET'&&url.hostname==='tieba.baidu.com'&&['/dc/common/tbs','/mo/q/newmoindex'].includes(url.pathname)||pageCheck))throw new TiebaError('诊断只能读取官方登录、TBS和主人明确检查的官网吧页面','invalid_input')
     const previous=this.queue;let release,entered=false;this.queue=new Promise(resolve=>{release=resolve})
@@ -173,7 +179,7 @@ export class NativeTieba{
       // still fail without following, and no alternate account is attempted.
       const timeout=AbortSignal.timeout(Number.isSafeInteger(scope?.deadline_at)?Math.max(1,Math.min(30000,scope.deadline_at-scope.now())):30000),signal=scope?.signal?AbortSignal.any([timeout,scope.signal]):timeout
       this._assertRun(scope)
-      try{response=await abortableRun(this.fetcher(url.href,{method,headers:{...(identityRead?{}:{'user-agent':app?protobuf?'aiotieba/4.8.1':'bdtb for Android 12.60.1.0':TIEBA_UA}),'accept-language':'zh-CN,zh;q=0.9',...(!app||referer?{referer:referer?trustedTiebaUrl(referer).href:TIEBA_HOST+'/'}:{}),...(!app&&cred?.header?{cookie:cred.header}:{}),...(protobuf?{x_bd_data_type:'protobuf'}:{}),...(content_type?{'content-type':content_type}:{}),...(method==='POST'&&!app?{origin:TIEBA_HOST}:{}),...(!app&&method==='POST'&&['/mo/q/apubpost','/mo/q/cooluploadpic'].includes(url.pathname)?{'x-requested-with':'XMLHttpRequest'}:{})},...(body===undefined?{}:{body}),redirect:'error',signal,...(write&&this.fetcher.controlled_network_start===true?{mark_network_started:beginWrite}:{})}),scope)}catch(error){throw gateFailure??error}
+      try{response=await abortableRun(this.fetcher(url.href,{method,headers:{...(identityRead?{}:{'user-agent':app?protobuf?'aiotieba/4.8.1':'bdtb for Android 12.60.1.0':TIEBA_UA}),'accept-language':'zh-CN,zh;q=0.9',...(!app||referer?{referer:referer?trustedTiebaUrl(referer).href:TIEBA_HOST+'/'}:{}),...((!app||bawu&&write&&url.pathname.startsWith('/c/c/bawu/'))&&cred?.header?{cookie:cred.header}:{}),...(protobuf?{x_bd_data_type:'protobuf'}:{}),...(content_type?{'content-type':content_type}:{}),...(method==='POST'&&!app?{origin:TIEBA_HOST}:{}),...(!app&&method==='POST'&&['/mo/q/apubpost','/mo/q/cooluploadpic'].includes(url.pathname)?{'x-requested-with':'XMLHttpRequest'}:{})},...(body===undefined?{}:{body}),redirect:'error',signal,...(write&&this.fetcher.controlled_network_start===true?{mark_network_started:beginWrite}:{})}),scope)}catch(error){throw gateFailure??error}
       this._assertRun(scope)
       if(write&&!networkStarted)throw new TiebaError('传输尚未确认实际网络开始，未确认发表','invalid_action_lease')
       const chunks=[];let size=0
@@ -182,19 +188,27 @@ export class NativeTieba{
       const bytes=Buffer.concat(chunks),charset=String(response.headers?.get?.('content-type')??''),encoding=/charset\s*=\s*(?:gbk|gb2312|gb18030)/i.test(charset)?'gb18030':'utf-8';let decoded=''
       try{decoded=new TextDecoder(encoding,{fatal:true}).decode(bytes)}catch{}
       this._assertRun(scope);this._saveState({[write?'last_write_at':'last_read_at']:this._now()})
-      if([403,412,429].includes(response.status)){this._pause('贴吧接口限制了当前请求，请等待或由主人核对官方页面',{code:response.status,captcha:/<title[^>]*>[^<]*(?:百度安全验证|安全验证|验证码)/i.test(decoded)});if(pageCheck)return{response,bytes,text:decoded,restricted:true};throw new TiebaError('贴吧接口限制了当前请求','risk_pause',{http_status:response.status})}
+      if([403,412,429].includes(response.status)){if(!roleProbe)this._pause('贴吧接口限制了当前请求，请等待或由主人核对官方页面',{code:response.status,captcha:/<title[^>]*>[^<]*(?:百度安全验证|安全验证|验证码)/i.test(decoded)});if(pageCheck)return{response,bytes,text:decoded,restricted:true};throw new TiebaError('贴吧接口限制了当前请求','risk_pause',{http_status:response.status})}
       if(/^\s*(?:<!doctype|<html)/i.test(decoded)&&/<title[^>]*>[^<]*(?:百度安全验证|安全验证|验证码)/i.test(decoded)){this._pause('官方页面返回安全验证，需要主人正常处理',{captcha:true});throw new TiebaError('官方页面返回安全验证，未继续请求','verification_required')}
       if(!write&&!diagnostic&&decoded.trim().startsWith('{')){const receipt=parseAddReceipt(bytes);if(receipt.code===5||receipt.captcha_present){this._pause(receipt.captcha_present?'官方读取响应包含验证字段，需正常处理':'官方读取返回5，需核对登录/TBS而非切换通道重试',{captcha:receipt.captcha_present,code:receipt.code});throw new TiebaError(receipt.captcha_present?'官方读取要求正常验证，已暂停':'官方读取返回5，已暂停核对登录/TBS','verification_required')}}
       return {bytes,text:decoded,response,request_id:randomUUID()}
     }finally{if(entered)release();else previous.then(release,release)}
   }
-  async _tbs(cred,{diagnostic=false,refresh=false,owner_login=false}={}){
+  async _tbs(cred,{diagnostic=false,refresh=false,owner_login=false,roleProbe=false}={}){
     const run=currentRunScope();this._assertRun(run);const scope=sha(cred.header);if(!refresh&&this.auth?.scope===scope&&this._now()-this.auth.at<600000)return this.auth
-    const reply=await this._http(TIEBA_HOST+'/dc/common/tbs',{cred,diagnostic,owner_login,max_bytes:262144});let data;try{if(!reply.response.ok)throw Error();data=exactTiebaJson(reply.text)}catch{this.auth=null;throw new TiebaError('官方TBS响应无法核验','invalid_response')}
+    const reply=await this._http(TIEBA_HOST+'/dc/common/tbs',{cred,diagnostic,owner_login,roleProbe,max_bytes:262144});let data;try{if(!reply.response.ok)throw Error();data=exactTiebaJson(reply.text)}catch{this.auth=null;throw new TiebaError('官方TBS响应无法核验','invalid_response')}
     if(String(data.is_login)!=='1'||typeof data.tbs!=='string'||!data.tbs||/[\0\r\n]/.test(data.tbs)){this.auth=null;throw new TiebaError('官方未认可当前请求的登录态；需检查登录或传输环境','authentication_required')}
     this._assertRun(run);this.auth={scope,at:this._now(),tbs:data.tbs};return this.auth
   }
-  async _self(cred,{diagnostic=false,owner_login=false}={}){const run=currentRunScope();this._assertRun(run);const reply=await this._http(TIEBA_HOST+'/mo/q/newmoindex?need_user=1',{cred,diagnostic,owner_login,max_bytes:262144});let data;try{if(!reply.response.ok)throw Error();data=exactTiebaJson(reply.text).data??{}}catch{throw new TiebaError('官方账号信息无法核验','invalid_response')}const scrub=value=>{let out=text(String(value??''),200);for(const token of [...cred.secrets,this.auth?.tbs??''])if(token.length>=4)out=out.split(token).join('[已隐藏]');return redactText(out)},account={uid:tiebaId(data.id??data.uid),name:scrub(data.name),name_show:scrub(data.name_show??data.name)};this._assertRun(run);this.selfCache={scope:sha(cred.header),secret_ref:cred.secret_ref,account,at:this._now()};return account}
+  async _selfData(cred,{diagnostic=false,owner_login=false}={}){
+    this._assertRun()
+    const reply=await this._http(TIEBA_HOST+'/mo/q/newmoindex?need_user=1',{cred,diagnostic,owner_login,max_bytes:262144})
+    try{if(!reply.response.ok)throw Error();return exactTiebaJson(reply.text).data??{}}
+    catch{throw new TiebaError('官方账号信息无法核验','invalid_response')}
+  }
+  async _self(cred,options){
+    const run=currentRunScope(),data=await this._selfData(cred,options)
+    const scrub=value=>{let out=text(String(value??''),200);for(const token of [...cred.secrets,this.auth?.tbs??''])if(token.length>=4)out=out.split(token).join('[已隐藏]');return redactText(out)},account={uid:tiebaId(data.id??data.uid),name:scrub(data.name),name_show:scrub(data.name_show??data.name)};this._assertRun(run);this.selfCache={scope:sha(cred.header),secret_ref:cred.secret_ref,account,at:this._now()};return account}
   async login(input={},trusted_context={}){
     fields(input,['operation','cookie_header'])
     if(trusted_context.owner_authorized!==true||trusted_context.local_settings!==true||trusted_context.platform!=='harness'||trusted_context.conversation_id!=='local-settings')throw new TiebaError('请由主人在本机账号设置中导入贴吧Cookie','owner_required')
@@ -281,13 +295,31 @@ export class NativeTieba{
     let detail=reply.text.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim();for(const secret of cred.secrets)if(secret.length>=4)detail=detail.split(secret).join('[已隐藏]')
     return {bar,http_status:reply.response.status,readable:reply.response.ok&&parsed.threads.length>0,thread_count:parsed.threads.length,title:(/<title[^>]*>([^<]*)/i.exec(reply.text)?.[1]??'').slice(0,300),detail:redactText(detail.slice(0,300)),publications:0,automatic_resume:false,model_calls:0}
   }
-  async _pcBar(bar,page,cred,diagnostic={}){
+  async _pcBar(bar,page,cred,{includeOwnerUids=false,...diagnostic}={}){
     const auth=await this._tbs(cred,diagnostic),params={kw:encodeURIComponent(bar),pn:String(page),sort_type:'-1',is_newfrs:'1',is_newfeed:'1',rn:'30',rn_need:'10',tbs:auth.tbs,subapp_type:'pc',_client_type:'20'},reply=await this._http(TIEBA_HOST+'/c/f/frs/page_pc',{method:'POST',body:new URLSearchParams({...params,sign:pcSignature(params)}),content_type:'application/x-www-form-urlencoded',cred,...diagnostic})
     if(!reply.response.ok)throw new TiebaError('贴吧官网帖子列表读取未完成','read_failed')
     let data;try{data=exactTiebaJson(reply.text)}catch{throw new TiebaError('贴吧官网帖子列表响应无法核验','invalid_response')}
-    const receipt=parseAddReceipt(reply.bytes);if(receipt.code===5||receipt.captcha_present){this._pause('官方帖子列表要求验证，需要正常处理',{captcha:true,code:receipt.code});throw new TiebaError('官方帖子列表要求验证，已暂停','verification_required')}
+    const receipt=parseAddReceipt(reply.bytes);if(receipt.code===5||receipt.captcha_present){if(!diagnostic.roleProbe)this._pause('官方帖子列表要求验证，需要正常处理',{captcha:true,code:receipt.code});throw new TiebaError('官方帖子列表要求验证','verification_required')}
     if(String(data.error_code)!=='0')throw new TiebaError('贴吧官网帖子列表返回错误，未切换入口重试','read_failed',{server_code:/^-?\d+$/.test(String(data.error_code))?String(data.error_code):null,response_keys:Object.keys(data).filter(key=>!/(?:token|tbs|cookie|secret)/i.test(key))})
-    const listed=parsePcBar(data,bar);this._rememberListedForums(data,listed);return listed
+    const listed=parsePcBar(data,bar,{includeOwnerUids});this._rememberListedForums(data,listed)
+    const uid=accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id)
+    const role=parseTiebaForumRole(data,bar,uid,this._now())
+    if(role){this.forumRoles??=new Map();this.forumRoles.set(uid+':'+canonicalBar(bar),role)
+      if(this.forumRoles.size>64)this.forumRoles.delete(this.forumRoles.keys().next().value)}
+    return {...listed,forum_role:role??{bar,role:'unknown'}}
+  }
+  async currentForumRole(bar){
+    bar=barName(bar)
+    const scope=currentRunScope(),uid=accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id)
+    const known=this.forumRoles?.get(uid+':'+canonicalBar(bar))
+    if(known&&this._now()-known.checked_at<30000)return known
+    const timeout=AbortSignal.timeout(4000),signal=scope?.signal?AbortSignal.any([scope.signal,timeout]):timeout
+    try{return await withRunScope({...scope,signal},async()=>{
+      const cred=await this._credential()
+      // The role check reuses the public forum page, but a failed optional read
+      // does not change publication permissions or stop the incoming reply.
+      return (await this._pcBar(bar,1,cred,{roleProbe:true})).forum_role
+    })}catch{this._assertRun(scope);return {bar,role:'unknown'}}
   }
   async _bar(bar,page=1){bar=barName(bar);positive(page);return this._pcBar(bar,page,await this._credential())}
   async bar({bar,page=1,limit=10}={}){positive(limit,30);const full=await this._bar(bar,page),stored=await this._source({body:renderPublicSource(full.threads.map(row=>({...row,text:row.title})),{platform:'tieba',source_kind:'title_list',self_uid:accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id)}),ref:TIEBA_HOST+'/f?kw='+encodeURIComponent(full.bar),source_id:'bar:'+full.bar+':'+page});return {...full,source_context:publicSourceContext({platform:'tieba',source_kind:'title_list',self_uid:accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id)}),threads:full.threads.slice(0,limit).map(row=>({...row,title:row.title.slice(0,180),seen:this.seen(row.thread_id)})),...stored}}
@@ -297,16 +329,17 @@ export class NativeTieba{
   async browse({bar,page=1,session_id='',round_id=''}={}){
     const scope=currentRunScope();this._assertRun(scope)
     bar=barName(bar??this._settings().config.bars?.[0]??'');positive(page);this.rounds.begin(round_id);this.rounds.assertBar(round_id,bar)
-    const before=this._readRound(round_id),remaining=Math.max(0,before.limit-before.thread_ids.length),wanted=Math.min(30,remaining)
+    const before=this._readRound(round_id),replyLimit=this.rounds.limits(round_id).reply,replyEach=this.rounds.replyEachRead(round_id,bar)
+    const limit=replyEach?Math.min(before.limit,replyLimit):before.limit,remaining=Math.max(0,limit-before.thread_ids.length),wanted=Math.min(30,remaining)
     if(!wanted)return {bar,page,items:[],configured_limit:before.limit,opened:before.thread_ids.length,remaining:0,reply_limit:this.rounds.limits(round_id).reply,model_calls:0}
-    const list=await this.bar({bar,page,limit:30}),keywords=this._settings().config.keywords??[],candidates=list.threads.filter(row=>!before.thread_ids.includes(row.thread_id)).map((row,index)=>({...row,index,score:(row.seen?0:100)+keywords.filter(word=>word&&row.title.includes(word)).length*10})).sort((a,b)=>b.score-a.score||a.index-b.index).slice(0,wanted),items=[],errors=[]
+    const list=await this.bar({bar,page,limit:30}),keywords=this._settings().config.keywords??[],candidates=list.threads.filter(row=>!before.thread_ids.includes(row.thread_id)&&(!replyEach||!this.rounds.hasTopicReply(row.thread_id))).map((row,index)=>({...row,index,score:(row.seen?0:100)+keywords.filter(word=>word&&row.title.includes(word)).length*10})).sort((a,b)=>b.score-a.score||a.index-b.index).slice(0,wanted),items=[],errors=[]
     for(const candidate of candidates){
       this._assertRun(scope)
-      try{const value=await this.thread({thread_id:candidate.thread_id,limit:4,max_chars:1000,session_id,round_id});this._assertRun(scope);items.push({bar:value.bar,thread_id:value.thread_id,title:candidate.title,coordinates_available:value.coordinates_available,source_context:value.source_context,posts:value.posts,text:value.text,total_chars:value.total_chars,evidence_ids:value.evidence_ids??[],source_ref:TIEBA_HOST+'/p/'+value.thread_id,reading_claim:'selected_text_preview'})}
+      try{const value=await this.thread({thread_id:candidate.thread_id,limit:4,max_chars:1000,session_id,round_id});this._assertRun(scope);items.push({bar:value.bar,thread_id:value.thread_id,title:candidate.title,coordinates_available:value.coordinates_available,source_context:value.source_context,posts:value.posts,text:value.text,total_chars:value.total_chars,evidence_ids:value.evidence_ids??[],source_ref:TIEBA_HOST+'/p/'+value.thread_id,reading_claim:'selected_text_preview',...(value.shared_events?.length?{shared_events:value.shared_events}:{}),...(replyEach?{reply_required:value.reply_required===true}:{})})}
       catch(error){this._assertRun(scope);if(['verification_required','risk_pause','round_read_limit','closed','disabled'].includes(error.code))throw error;errors.push({thread_id:candidate.thread_id,code:error instanceof TiebaError?error.code:'read_failed'})}
     }
     this._assertRun(scope);const after=this._readRound(round_id),opened=round_id?after.thread_ids.length:candidates.length
-    return {bar,page,items,errors,configured_limit:before.limit,opened,remaining:Math.max(0,before.limit-opened),reply_limit:this.rounds.limits(round_id).reply,sub_reply_limit:this.rounds.limits(round_id).sub_reply,next_page:list.threads.length===30?page+1:null,model_calls:0}
+    return {bar,page,items,errors,forum_role:list.forum_role??{bar,role:'unknown'},configured_limit:before.limit,opened,remaining:Math.max(0,limit-opened),reply_limit:replyLimit,sub_reply_limit:this.rounds.limits(round_id).sub_reply,next_page:list.threads.length===30?page+1:null,model_calls:0}
   }
   async search({query,bar,page=1,limit=10}={}){text(query,240);if(!query.trim())throw new TiebaError('搜索词不能为空','invalid_input');positive(page);positive(limit,30);const params=new URLSearchParams({ie:'utf-8',qw:query,pn:String(page),...(bar?{kw:barName(bar)}:{})}),cred=await this._credential(false),reply=await this._http(TIEBA_HOST+'/f/search/res?'+params,{cred});if(!reply.response.ok)throw new TiebaError('贴吧搜索读取未完成','read_failed');const parsed=parseBarHtml(reply.text),stored=await this._source({body:renderPublicSource(parsed.threads.map(row=>({...row,text:row.title})),{platform:'tieba',source_kind:'search_results',self_uid:accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id)}),ref:TIEBA_HOST+'/f/search/res?'+params,source_id:'search:'+sha(params.toString())});return {query,page,source_context:publicSourceContext({platform:'tieba',source_kind:'search_results',self_uid:accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id)}),items:parsed.threads.slice(0,limit).map(row=>({...row,title:row.title.slice(0,180)})),...stored}}
   async _pb(path,bytes,cred){const form=new FormData();form.append('data',new Blob([bytes],{type:'application/octet-stream'}),'file');const reply=await this._http(TIEBA_APP+path,{method:'POST',body:form,cred,protobuf:true});if(!reply.response.ok)throw new TiebaError('贴吧楼层读取未完成','read_failed');return reply}
@@ -326,6 +359,69 @@ export class NativeTieba{
   }
   _readPageEnvelope(bytes,parse){this._assertRun();try{return parse(bytes)}catch(error){this._assertRun();if(error.server_code===5){this._pause('官方楼层读取要求验证，已停止本轮',{code:5});throw new TiebaError('官方楼层读取要求验证','verification_required')}throw error}}
   async _postPage(thread_id,page,cred,post_id=''){const reply=await this._pb('/c/f/pb/page?cmd=302001',encodePageRequest({thread_id,...(post_id?{post_id}:{}),page,limit:30,sort:0,bduss:cred.bduss}),cred);const result=this._readPageEnvelope(reply.bytes,parsePostPage);if(result.thread_id&&result.thread_id!==thread_id)throw new TiebaError('官方楼层所属主题与请求不一致','invalid_target');return {...result,posts:withPostMentions(result.posts,reply.bytes)}}
+  async replyThreadContext(thread_id){
+    const id=tiebaId(thread_id),snapshot={thread_id:id,complete:false,title:'',posts:[],missing:[]}
+    const code=error=>typeof error?.code==='string'?error.code:'read_failed'
+    const scope=currentRunScope()
+    try{
+      const cred=await this._credential(),first=await this._postPage(id,1,cred)
+      const {forum_id}=first,pages=first.page.total_page
+      if(!/^[1-9]\d*$/.test(forum_id)||first.page.current_page!==1||!Number.isSafeInteger(pages)||pages<1)throw new TiebaError('整帖楼层坐标无法核验','invalid_response')
+      const self_uid=accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id)
+      const root=first.posts.find(row=>row.floor===1),topic_author_uid=root?.author_uid??''
+      snapshot.title=redactText(first.thread_title??'')
+      if(first.forum_name)snapshot.bar=first.forum_name
+      if(!root)snapshot.missing.push({floor:1,error:'topic_unavailable'})
+      const rows=new Map()
+      for(let page=1;page<=pages;page++){
+        this._assertRun(scope)
+        try{
+          const result=page===1?first:await this._postPage(id,page,cred)
+          if(result.forum_id!==forum_id||result.page.current_page!==page)throw new TiebaError('整帖楼层位置无法核验','invalid_response')
+          if(result.page.total_page!==pages)snapshot.missing.push({page,error:'pagination_changed'})
+          for(const row of result.posts){
+            const existing=rows.get(row.post_id)
+            if(existing&&existing.author_uid!==row.author_uid)snapshot.missing.push({source_id:row.post_id,error:'author_conflict'})
+            else if(!existing)rows.set(row.post_id,row)
+          }
+        }catch(error){this._assertRun(scope);snapshot.missing.push({page,error:code(error)});break}
+      }
+      const record=(row,parent_post_id='')=>{
+        const item=tiebaContextRecord(row,{self_uid,topic_author_uid,thread_id:id,parent_post_id,max_chars:Number.MAX_SAFE_INTEGER,allow_empty:true})
+        return item&&{...item,text:redactText(item.text)}
+      }
+      for(const row of rows.values()){
+        this._assertRun(scope)
+        const floor=record(row)
+        if(!floor){snapshot.missing.push({floor:row.floor,error:'author_unverified'});continue}
+        const subReplies=[]
+        snapshot.posts.push({...floor,sub_replies:subReplies})
+        if(!row.reply_count)continue
+        const children=new Map()
+        try{
+          const firstChild=await this._subPage(id,row.post_id,1,cred),subPages=firstChild.page.total_page
+          if(!Number.isSafeInteger(subPages)||subPages<1)throw new TiebaError('整帖子楼页码无法核验','invalid_response')
+          for(let page=1;page<=subPages;page++){
+            this._assertRun(scope)
+            const childPage=page===1?firstChild:await this._subPage(id,row.post_id,page,cred)
+            if(childPage.thread_id!==id||childPage.parent_post_id!==row.post_id||childPage.forum_id!==forum_id||childPage.page.current_page!==page)
+              throw new TiebaError('整帖子楼归属无法核验','invalid_response')
+            if(childPage.page.total_page!==subPages)snapshot.missing.push({parent_post_id:row.post_id,page,error:'pagination_changed'})
+            for(const child of childPage.posts){
+              const item=record(child,row.post_id)
+              if(!item){snapshot.missing.push({parent_post_id:row.post_id,page,error:'author_unverified'});continue}
+              const existing=children.get(item.source_id)
+              if(existing&&existing!==item.author_uid)snapshot.missing.push({source_id:item.source_id,parent_post_id:row.post_id,error:'author_conflict'})
+              else if(!existing){children.set(item.source_id,item.author_uid);subReplies.push(item)}
+            }
+          }
+          if(subReplies.length<row.reply_count)snapshot.missing.push({parent_post_id:row.post_id,error:'reply_count_changed'})
+        }catch(error){this._assertRun(scope);snapshot.missing.push({parent_post_id:row.post_id,error:code(error)})}
+      }
+      snapshot.complete=!!root&&snapshot.missing.length===0
+    }catch(error){this._assertRun(scope);snapshot.missing.push({error:code(error)})}
+    return snapshot
+  }
   async _resolvePostTarget(thread_id,post_id,fid,cred){
     const cached=this._location('post',thread_id+':'+post_id,null)
     const read=async page=>{
@@ -378,40 +474,55 @@ export class NativeTieba{
   _incomingReplySource(action){
     const batch=action.metadata?.prepared_in?.round_id
     if(action.kind!=='tieba.reply'||!batch)return null
-    const rows=this.store.db.prepare("SELECT a.id,a.target_json,a.metadata_json,e.source_at,a.source_evidence_id FROM actions a JOIN evidence e ON e.id=a.source_evidence_id WHERE a.platform='tieba' AND a.kind='activity.incoming' AND json_extract(a.metadata_json,'$.execution')='model' AND json_extract(a.metadata_json,'$.batch_id')=?").all(batch)
-    for(const row of rows){const target=JSON.parse(row.target_json);if(target.channel==='comment'&&target.thread_id===action.target.thread_id&&target.post_id===action.target.post_id&&(target.sub_reply_id??'')===(action.target.sub_reply_id??''))return {...target,source_at:row.source_at,source_evidence_id:row.source_evidence_id,incoming_task_id:row.id,task_id:batch,manual:JSON.parse(row.metadata_json).trigger==='manual'}}
+    const rows=this.store.db.prepare("SELECT a.id,a.target_json,a.metadata_json,a.body AS source_text,e.source_at,a.source_evidence_id FROM actions a JOIN evidence e ON e.id=a.source_evidence_id WHERE a.platform='tieba' AND a.kind='activity.incoming' AND json_extract(a.metadata_json,'$.execution')='model' AND json_extract(a.metadata_json,'$.batch_id')=?").all(batch)
+    for(const row of rows){
+      const target=JSON.parse(row.target_json)
+      if(target.channel!=='comment'||target.thread_id!==action.target.thread_id||target.post_id!==action.target.post_id||(target.sub_reply_id??'')!==(action.target.sub_reply_id??''))continue
+      const metadata=JSON.parse(row.metadata_json)
+      let publicContext;try{publicContext=JSON.parse(metadata.public_context??'null')}catch{}
+      const events=tiebaEventsForIncoming(this.store,target,row.source_text,publicContext,row.source_at??undefined)
+      const addressed=publicContext?.source_context,topic=publicContext?.thread_context?.topic
+      const topic_mention=!target.sub_reply_id&&target.source_message_id===target.post_id&&
+        topic?.verification==='server_read'&&topic.thread_id===target.thread_id&&topic.source_id===target.post_id&&topic.author_uid===target.actor_uid&&
+        addressed?.platform==='tieba'&&addressed.visibility==='public'&&addressed.current_speaker_uid===target.actor_uid&&
+        addressed.address_kind==='account_self'&&addressed.addressed_to_self===true&&addressed.recipient_verification==='structured_mention_uid'&&
+        Array.isArray(addressed.mentioned_uids)&&addressed.mentioned_uids.includes(addressed.account_self_uid)
+      return {...target,source_at:row.source_at,source_text:row.source_text,events,source_evidence_id:row.source_evidence_id,incoming_task_id:row.id,task_id:batch,manual:metadata.trigger==='manual',reply_tone_until:metadata.reply_tone_until,
+        ...(topic_mention?{topic_mention_account_uid:addressed.account_self_uid}:{})}
+    }
     return null
   }
   async _existingIncomingReply(source,{cred,me,before}={}){
     if(!source?.thread_id||!source.post_id||!source.actor_uid||!Number.isSafeInteger(source.source_at)||source.source_at<=0)throw new TiebaError('来信来源不完整，无法核对人工回复，未发表','invalid_target')
     cred??=await this._credential();me??=await this._self(cred)
-    let page=before??await this._subPage(source.thread_id,source.post_id,1,cred)
-    if(!before&&page.page.total_page>1)page=await this._subPage(source.thread_id,source.post_id,page.page.total_page,cred)
+    const read=page=>source.topic_mention_account_uid?this._postPage(source.thread_id,page,cred):this._subPage(source.thread_id,source.post_id,page,cred)
+    let page=before??await read(1)
+    if(!before&&page.page.total_page>1)page=await read(page.page.total_page)
     for(let count=0;count<10;count++){
       for(const row of page.posts){
         if((row.author_uid??row.author?.uid)!==me.uid||!Number.isSafeInteger(row.source_at)||row.source_at<=0||row.source_at<source.source_at||row.source_at===source.source_at&&BigInt(row.sub_reply_id??row.post_id)<=BigInt(source.sub_reply_id??source.post_id))continue
         if(!source.sub_reply_id||explicitSourceReplyUid(row)===source.actor_uid)return {existing_post_id:row.sub_reply_id??row.post_id,source_message_id:source.source_message_id??source.sub_reply_id??source.post_id,source_at:row.source_at,response_sha256:page.response_sha256}
       }
       if(page.page.current_page===1||page.posts.length&&Math.min(...page.posts.map(row=>row.source_at))<source.source_at)return null
-      page=await this._subPage(source.thread_id,source.post_id,page.page.current_page-1,cred)
+      page=await read(page.page.current_page-1)
     }
     throw new TiebaError('人工回复去重分页尚未完整核对，未发表','invalid_target')
   }
   async _profile(portrait,cred){if(typeof portrait!=='string'||!/^tb\.1\.[a-z0-9_.%-]+$/i.test(portrait))throw new TiebaError('引用主页标识无效','invalid_target');const response=await this._pb('/c/u/user/profile?cmd=303012',encodeProfileRequest({portrait,bduss:cred.bduss}),cred),user=this._readPageEnvelope(response.bytes,parseUserProfile);if(user.portrait.split('?')[0]!==portrait||!user.name_show)throw new TiebaError('引用主页身份未通过回读核验','target_not_resolved');return{uid:tiebaId(user.uid),name:user.name_show,portrait}}
-  async _confirmWebReply({thread_id,post_id='',child_id='',profile_id='',resolved,fid,cred,before,body,me,started_at,emotes=[],images=[],expected_id=''}){
+  async _confirmWebReply({thread_id,post_id='',child_id='',profile_id='',resolved,fid,cred,before,body,me,started_at,emotes=[],images=[],mention_uid='',expected_id=''}){
     const readPage=page=>post_id?this._subPage(thread_id,post_id,page,cred):this._postPage(thread_id,page,cred),tail=post_id?await this._subTail(thread_id,post_id,fid,cred):await this._replyTail(thread_id,fid,cred),pages=[tail]
     if(tail.page.total_page>before.page.total_page&&tail.page.total_page-before.page.total_page<=1)pages.push(await readPage(before.page.total_page))
     const maxFloor=Math.max(0,...before.posts.map(row=>row.floor)),maxPid=before.posts.reduce((value,row)=>BigInt(row.post_id)>value?BigInt(row.post_id):value,0n),compact=value=>value.replace(/\s+/gu,''),expected=child_id||profile_id?'回复 '+resolved.name+' :'+stripTiebaReplyPrefix(body,resolved.name):body
     const candidates=pages.flatMap(page=>page.forum_id===fid?page.posts:[]).filter(row=>(post_id||row.floor>maxFloor)&&BigInt(row.post_id)>maxPid&&row.author_uid===me.uid&&row.source_at>=started_at-5000&&row.source_at<=this._now()+60000&&(!expected_id||row.post_id===expected_id)&&(!(child_id||profile_id)||row.mention_uids?.[0]===resolved.uid)),matches=[]
     for(const row of candidates){
-      this._assertRun();let mediaMatches=emotes.length||images.length?matchesTiebaMedia(row,{body:expected,emotes,images}):compact(row.text)===compact(expected)
-      if(!mediaMatches&&images.length===1){const scope=currentRunScope(),timeout=AbortSignal.timeout(15000),signal=scope?.signal?AbortSignal.any([timeout,scope.signal]):timeout,verified=await verifyTiebaReadbackImage(row,{body:expected,emotes,image:images[0],fetcher:this.imageFetcher,signal});this._assertRun(scope);mediaMatches=!!verified}
+      this._assertRun();let mediaMatches=emotes.length||images.length||mention_uid?matchesTiebaMedia(row,{body:expected,emotes,images,mention_uid}):compact(row.text)===compact(expected)
+      if(!mediaMatches&&images.length===1){const scope=currentRunScope(),timeout=AbortSignal.timeout(15000),signal=scope?.signal?AbortSignal.any([timeout,scope.signal]):timeout,verified=await verifyTiebaReadbackImage(row,{body:expected,emotes,image:images[0],mention_uid,fetcher:this.imageFetcher,signal});this._assertRun(scope);mediaMatches=!!verified}
       if(mediaMatches)matches.push(row)
     }
     const unique=[...new Map(matches.map(row=>[row.post_id,row])).values()]
     if(unique.length!==1)return null
     const post=unique[0]
-    return {post_id:post.post_id,thread_id,author_uid:post.author_uid,source_at:post.source_at,floor:post.floor,body_sha256:sha(body),before_max_post_id:maxPid.toString(),before_max_floor:maxFloor,response_sha256:tail.response_sha256,...(post_id?{parent_post_id:post_id}:{}),...(child_id?{parent_sub_reply_id:child_id,reply_uid:resolved.uid,mention_uid:post.mention_uids[0]}:{}),...(profile_id?{reply_profile_id:profile_id,reply_uid:resolved.uid,mention_uid:post.mention_uids[0]}:{})}
+    return {post_id:post.post_id,thread_id,author_uid:post.author_uid,source_at:post.source_at,floor:post.floor,body_sha256:sha(body),before_max_post_id:maxPid.toString(),before_max_floor:maxFloor,response_sha256:tail.response_sha256,...(post_id?{parent_post_id:post_id}:{}),...(child_id?{parent_sub_reply_id:child_id,reply_uid:resolved.uid,mention_uid:post.mention_uids[0]}:{}),...(profile_id?{reply_profile_id:profile_id,reply_uid:resolved.uid,mention_uid:post.mention_uids[0]}:{}),...(mention_uid?{mention_uid}:{})}
   }
   /** Reconcile exactly one owner-specified server post with an unknown draft.
    * This method only reads official state and returns a proof; it never sends
@@ -451,16 +562,16 @@ export class NativeTieba{
     if(metadata.published_body_sha256&&sha(body)!==metadata.published_body_sha256)throw new TiebaError('当前回复对象与发表时的正文格式不符','invalid_target')
     const expected=child_id||target.reply_profile_id?'回复 '+resolved.name+' :'+body:body
     if(author_uid!==me.uid||!Number.isSafeInteger(source_at)||source_at<metadata.attempted_at-5000||source_at>metadata.attempted_at+180000||source_at>raw.updated_at+60000||resolved&&explicitSourceReplyUid(row)!==resolved.uid)throw new TiebaError('指定楼层作者、时间或回复对象与原动作不符','invalid_target')
-    const asset_hashes=[]
+    const asset_hashes=[],mention_uid=target.mention?.uid??''
     let mediaMatches
     if(asset_ids.length){
       if(!this.assets?.read)throw new TiebaError('原生素材仓库不可用，不能跳过原图核验','invalid_asset')
       const asset=await this.assets.read(asset_ids[0]);if(!asset.bytes?.length||!/^image\//.test(asset.media_type)||sha(asset.bytes)!==asset.sha256)throw new TiebaError('原素材完整性核验未完成','invalid_asset')
-      const verified=await verifyTiebaReadbackImage(row,{body:expected,emotes,image:{asset_sha256:asset.sha256},fetcher:this.imageFetcher,signal:AbortSignal.timeout(15000)})
+      const verified=await verifyTiebaReadbackImage(row,{body:expected,emotes,image:{asset_sha256:asset.sha256},mention_uid,fetcher:this.imageFetcher,signal:AbortSignal.timeout(15000)})
       mediaMatches=!!verified;asset_hashes.push({asset_id:asset.id,sha256:asset.sha256})
-    }else mediaMatches=matchesTiebaMedia(row,{body:expected,emotes})
+    }else mediaMatches=matchesTiebaMedia(row,{body:expected,emotes,mention_uid})
     if(!mediaMatches)throw new TiebaError('正文、原生表情或原图字节未与原稿完全相符；保留未确认','invalid_target')
-    const readback={post_id:new_post_id,thread_id,author_uid,source_at,floor:row.floor??0,body_sha256:sha(action.body),request_digest:action.request_digest,attempted_at:metadata.attempted_at,emotes:[...emotes],asset_hashes,...(page?{response_sha256:page.response_sha256}:{}),...(parent_id?{parent_post_id:parent_id}:{}),...(child_id?{parent_sub_reply_id:child_id}:{}),...(resolved?{reply_uid:resolved.uid,mention_uid:explicitSourceReplyUid(row)}:{})}
+    const readback={post_id:new_post_id,thread_id,author_uid,source_at,floor:row.floor??0,body_sha256:sha(action.body),request_digest:action.request_digest,attempted_at:metadata.attempted_at,emotes:[...emotes],asset_hashes,...(mention_uid?{mention_uid}:{}),...(page?{response_sha256:page.response_sha256}:{}),...(parent_id?{parent_post_id:parent_id}:{}),...(child_id?{parent_sub_reply_id:child_id}:{}),...(resolved?{reply_uid:resolved.uid,mention_uid:explicitSourceReplyUid(row)}:{})}
     return {source:'server_receipt',accepted:true,server_id:new_post_id,confirmation_source:'exact_server_readback',id_source:'exact_server_readback',reconciled:true,readback,thread_id,...(parent_id?{parent_post_id:parent_id}:{}),...(child_id?{parent_sub_reply_id:child_id}:{}),...(target.reply_uid?{reply_uid:target.reply_uid}:{}),no_publication:true}
   }
   async _subs(thread_id,post_id,{page=1,cred}={}){thread_id=tiebaId(thread_id);post_id=tiebaId(post_id);positive(page);cred??=await this._credential(false);const reply=await this._pb('/c/f/pb/floor?cmd=302002',encodeSubRequest({thread_id,post_id,page,bduss:cred.bduss}),cred);const rows=parseSubPosts(reply.bytes);this._rememberLocations('sub',thread_id+':'+post_id,rows,'sub_reply_id',page);return rows}
@@ -482,14 +593,29 @@ export class NativeTieba{
     const observedBar=officialBar||html.bar,knownBar=this._knownForum(thread_id)
     const bar=sourceConflict?'':observedBar?this._rememberForum(thread_id,observedBar):knownBar
     const forum_identity_conflict=sourceConflict||!!(observedBar&&knownBar&&!bar)
-    const title=redactText(identity.thread_id===thread_id&&identity.thread_title?identity.thread_title:html.title).slice(0,180).toWellFormed()
-    const self_uid=accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id),topic_author_uid=posts.find(row=>row.floor===1)?.author_uid??'',source={platform:'tieba',source_kind:'thread',self_uid,topic_author_uid,...(bar?{bar,thread_id}:{})},rawRows=posts.length?posts:html.floors.map((body,index)=>({text:body,name:html.owners[index]??'',author_uid:''})),named=rawRows.map(row=>({...row,name:row.name||row.author?.name_show||row.author?.name||''})),focus=post_id?named.find(row=>row.post_id===post_id):null,rows=focus?[focus,...named.filter(row=>row.post_id!==post_id)]:named,attributed=attributePublicRows(rows,source)
+    let topic=posts.find(row=>row.floor===1),officialTitle=identity.thread_id===thread_id?identity.thread_title:''
+    if(post_id&&!topic&&coordinates_available&&!forum_identity_conflict){
+      try{
+        const root=await this._postPage(thread_id,1,cred)
+        if(root.thread_id===thread_id&&root.forum_id===identity.forum_id){
+          topic=root.posts.find(row=>row.floor===1)
+          officialTitle=root.thread_title||officialTitle
+        }
+      }catch(error){this._assertRun();if(['verification_required','risk_pause','invalid_target','authentication_required','account_changed'].includes(error.code))throw error}
+    }
+    const title=redactText(officialTitle||html.title).slice(0,180).toWellFormed()
+    const self_uid=accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id),topic_author_uid=topic?.author_uid??'',source={platform:'tieba',source_kind:'thread',self_uid,topic_author_uid,...(bar?{bar,thread_id}:{})},rawRows=posts.length?posts:html.floors.map((body,index)=>({text:body,name:html.owners[index]??'',author_uid:''})),named=rawRows.map(row=>({...row,name:row.name||row.author?.name_show||row.author?.name||''})),focus=post_id?named.find(row=>row.post_id===post_id):null,rows=focus?[focus,...named.filter(row=>row.post_id!==post_id)]:named,attributed=attributePublicRows(rows,source)
+    const topicRecord=!forum_identity_conflict&&tiebaContextRecord(topic,{self_uid,topic_author_uid,thread_id,max_chars:1200})
+    const topicImages=topicRecord?this.vision.register(this.imageSources(topic,{thread_id}),session_id):[]
     if(!rows.some(row=>row.text?.trim()))throw new TiebaError('未读取到真实帖子正文，不标记已读','read_failed')
     const body=renderPublicSource(rows,source),stored=await this._source({body,ref:TIEBA_HOST+'/p/'+thread_id,session_id,source_id:'thread:'+thread_id+':'+page+(post_id?':focus:'+post_id:''),protocol_metadata:sourceParts(rows)})
-    this.rounds.markRead(round_id,thread_id,bar)
+    const verifiedTopic=coordinates_available&&!forum_identity_conflict&&!!officialBar&&posts.some(row=>row.floor===1&&row.text?.trim())
+    this.rounds.markRead(round_id,thread_id,bar,{verifiedTopic})
+    const reply_required=verifiedTopic&&this.rounds.replyEachRead(round_id,bar)&&!this.rounds.hasTopicReply(thread_id)
     this._observeAtmosphere({bar,thread_id,title,evidence_ids:stored.evidence_ids,session_id,query:title+' '+rows.slice(0,4).map(row=>row.text).join(' '),reply_actor_uids:(focus?[focus]:posts).filter(row=>row.author_uid!==self_uid&&row.mention_uids?.includes(self_uid)).sort((a,b)=>b.source_at-a.source_at).map(row=>row.author_uid),reply_actor_texts:Object.fromEntries((focus?[focus]:posts).filter(row=>row.mention_uids?.includes(self_uid)).sort((a,b)=>a.source_at-b.source_at).map(row=>[row.author_uid,row.text]))})
     this._journal('thread_read',{thread_id,page,marker_kind:'read',request_id:reply.request_id},{event_type:'platform_read',visibility:'public',ref:thread_id,event_key:reply.request_id})
-    return registerNativeReadSource({thread_id,page,...(post_id?{focus:{requested_post_id:post_id,found:!!focus,...(focus?{floor:focus.floor,author_uid:focus.author_uid,author_name:focus.name}:{})}}:{}),title,bar:bar?canonicalBar(bar):'',...(forum_identity_conflict?{forum_identity_conflict:true}:{}),coordinates_available,source_context:publicSourceContext(source),posts:this.vision.rows(attributed.slice(0,limit),{thread_id,session_id}).map(briefRow),images:html.images,...paged(body,{offset,max_chars}),...stored},body)
+    const shared_events=verifiedTopic?readTiebaPublicEvents(this.store,{account_uid:self_uid,thread_id,title,text:topicRecord?.text,at:this._now()}):[]
+    return registerNativeReadSource({thread_id,page,...(shared_events.length?{shared_events}:{}),...(post_id?{focus:{requested_post_id:post_id,found:!!focus,...(focus?{floor:focus.floor,author_uid:focus.author_uid,author_name:focus.name}:{})}}:{}),title,...(topicRecord?{topic:{...topicRecord,...(topicImages.length?{image_refs:topicImages}:{})}}:{}),bar:bar?canonicalBar(bar):'',...(forum_identity_conflict?{forum_identity_conflict:true}:{}),...(reply_required?{reply_required}:{}),coordinates_available,source_context:publicSourceContext(source),posts:this.vision.rows(attributed.slice(0,limit),{thread_id,session_id}).map(briefRow),images:html.images,...paged(body,{offset,max_chars}),...stored},body)
   }
   async subReplies({thread_id,post_id,page=1,limit=20,offset=0,max_chars=1800,session_id='',round_id=''}={}){
     thread_id=tiebaId(thread_id);post_id=tiebaId(post_id);positive(limit,30);paged('',{offset,max_chars});if(this.rounds.bar(round_id))this._assertRoundForum(round_id,this._knownForum(thread_id));this._reserveRead(thread_id,round_id)
@@ -508,7 +634,101 @@ export class NativeTieba{
     return {thread_id,post_id,thread,sub_replies,evidence_ids:[...new Set([...thread.evidence_ids,...sub_replies.evidence_ids])],untrusted:true}
   }
 
-  async followed({pages=1,limit=50}={}){positive(pages,5);positive(limit,200);const cred=await this._credential(),items=[];for(let page=1;page<=pages;page++){const params={BDUSS:cred.bduss,_client_version:'12.60.1.0',friend_uid:'0',page_no:String(page),page_size:String(limit)},reply=await this._http(TIEBA_APP+'/c/f/forum/like',{method:'POST',body:new URLSearchParams({...params,sign:appSignature(params)}),cred,content_type:'application/x-www-form-urlencoded'});let data;try{data=exactTiebaJson(reply.text)}catch{throw new TiebaError('关注列表响应无法核验','invalid_response')}if(Number(data.error_code??data.error?.errno??0)!==0)throw new TiebaError('关注列表读取未完成','read_failed');for(const row of [...(data.forum_list?.['non-gconforum']??[]),...(data.forum_list?.gconforum??[])])if(typeof row.name==='string'&&!items.includes(row.name))items.push(row.name);if(!Number(data.has_more))break}return {items:items.slice(0,200),untrusted:true}}
+  async followedPage({page,limit,cred}){
+    const params={BDUSS:cred.bduss,_client_version:'12.60.1.0',friend_uid:'0',page_no:String(page),page_size:String(limit)}
+    const reply=await this._http(TIEBA_APP+'/c/f/forum/like',{method:'POST',body:new URLSearchParams({...params,sign:appSignature(params)}),cred,content_type:'application/x-www-form-urlencoded'})
+    let data
+    try{data=exactTiebaJson(reply.text)}catch{throw new TiebaError('关注列表响应无法核验','invalid_response')}
+    if(!reply.response.ok||String(data.error_code??data.error?.errno)!=='0')throw new TiebaError('关注列表读取未完成','read_failed')
+    const items=[...(data.forum_list?.['non-gconforum']??[]),...(data.forum_list?.gconforum??[])].filter(row=>typeof row?.name==='string').map(row=>row.name)
+    return {items,has_more:Number(data.has_more)>0}
+  }
+  async followed({pages=1,limit=50}={}){
+    positive(pages,5);positive(limit,200)
+    const cred=await this._credential(),names=new Set()
+    for(let page=1;page<=pages;page++){
+      const {items,has_more}=await this.followedPage({page,limit,cred})
+      for(const name of items)names.add(name)
+      if(!has_more)break
+    }
+    return {items:[...names].slice(0,200),untrusted:true}
+  }
+  signatureAvailable(account=accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id)){
+    const {signature_account_uid,signature_attempt_at}=this._state().value
+    return !!account&&this._settings().config.permissions?.edit_signature===true&&
+      (signature_account_uid!==account||this._now()-(signature_attempt_at??0)>=86400000)
+  }
+  async updateSignature(signature,{assertActive}){
+    if(typeof signature!=='string'||!signature.isWellFormed()||!signature.trim()||[...signature].length>60||/[\p{C}\p{Zl}\p{Zp}]/u.test(signature)||!outboundAllowed(signature)||redactText(signature)!==signature||tiebaPrivateOperatorDisclosure(this.store,{text:signature}))throw new TiebaError('请使用一行可公开的个性签名，最多60字','invalid_input')
+    signature=signature.trim()
+    const ref=this._settings().value.credential_ref,account=accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id)
+    const web=await this._credential(),app=await this._credential(true,'tiebac.baidu.com')
+    const read=async()=>{
+      assertActive()
+      if(!account||this._settings().value.credential_ref!==ref||app.bduss!==web.bduss)throw new TiebaError('贴吧登录账号已变化','account_changed')
+      const row=await this._selfData(web)
+      const sex=String(row.user_sex),gender=({male:'1',female:'2',unknown:'0'})[sex]??sex
+      if(String(row.id??row.uid)!==account||String(row.is_login)!=='1'||typeof row.intro!=='string'||typeof row.name_show!=='string'||!row.name_show||!['0','1','2'].includes(gender))throw new TiebaError('贴吧签名或账号资料未通过核验','invalid_response')
+      return {intro:row.intro,nick_name:row.name_show,sex:gender}
+    }
+    if(!this.signatureAvailable(account))throw new TiebaError('当前没有修改签名权限，或尚未到更新间隔','permission_denied')
+    const before=await read()
+    if(before.intro===signature)return {ok:true,status:'unchanged'}
+    const fields={BDUSS:app.bduss,intro:signature,nick_name:before.nick_name,sex:before.sex}
+    let sent=false
+    try{
+      const response=await this._http(TIEBA_APP+'/c/c/profile/modify',{method:'POST',body:new URLSearchParams({...fields,sign:appSignature(fields)}),cred:app,content_type:'application/x-www-form-urlencoded',write:true,onWrite:async()=>{
+        const fresh=await this._credential(true,'tiebac.baidu.com')
+        assertActive()
+        this.store.transaction(()=>{
+          if(fresh.bduss!==app.bduss||this._settings().value.credential_ref!==ref||!this.signatureAvailable(account))throw new TiebaError('修改签名权限、账号或间隔已变化','permission_denied')
+          this._saveState({signature_account_uid:account,signature_attempt_at:this._now()})
+          sent=true
+        })
+      }})
+      const receipt=parseAddReceipt(response.bytes)
+      if(receipt.code===5||receipt.captcha_present){
+        this._pause('贴吧修改签名要求核对登录或验证码',{code:receipt.code,captcha:receipt.captcha_present})
+        return {ok:false,status:'verification_required'}
+      }
+      const after=await read()
+      if(!sent||after.intro!==signature||after.nick_name!==before.nick_name||after.sex!==before.sex)return {ok:false,status:'unknown'}
+      this._journal('profile_signature_updated',{account_uid:account,source:'server_state_read',signature,signature_sha256:sha(signature)},{status:'confirmed',event_key:sha(signature+this._now())})
+      return {ok:true,status:'confirmed'}
+    }catch(error){if(!sent)throw error;return {ok:false,status:'unknown'}}
+  }
+  async personalBlacklist({account_uid,actor_uid,blocked,readOnly,assertActive,onWrite}){
+    const ref=this._settings().value.credential_ref,web=await this._credential(),app=await this._credential(true,'tiebac.baidu.com')
+    const me=await this._self(web)
+    if(me.uid!==account_uid||me.uid===actor_uid||web.bduss!==app.bduss)throw new TiebaError('贴吧黑名单操作的登录账号未通过核验','account_changed')
+    const active=()=>{
+      assertActive()
+      if(this._settings().value.credential_ref!==ref)throw new TiebaError('贴吧登录账号已变化','account_changed')
+    }
+    const read=async()=>{
+      active()
+      const params={BDUSS:app.bduss,_client_version:'22.12.1.0'}
+      const reply=await this._http(TIEBA_APP+'/c/u/user/userBlackPage',{method:'POST',body:new URLSearchParams({...params,sign:appSignature(params)}),cred:app,content_type:'application/x-www-form-urlencoded'})
+      active()
+      if(!reply.response.ok)throw new TiebaError('贴吧黑名单读取未完成','read_failed')
+      return readPersonalBlacklistPermission(reply.text,actor_uid)
+    }
+    const before=await read()
+    if(readOnly||before===(blocked?'all':'none'))return before
+    const form=new FormData()
+    form.append('data',new Blob([encodePersonalBlacklist({bduss:app.bduss,actor_uid,blocked})],{type:'application/octet-stream'}),'file')
+    const reply=await this._http(TIEBA_APP+'/c/c/user/setUserBlack?cmd=309697',{method:'POST',body:form,cred:app,protobuf:true,write:true,onWrite:async()=>{
+      if((await this._credential(true,'tiebac.baidu.com')).bduss!==app.bduss)throw new TiebaError('贴吧登录态已变化','account_changed')
+      active()
+      onWrite()
+    }})
+    const receipt=parseAddReceipt(reply.bytes)
+    if(receipt.code===5||receipt.captcha_present){
+      this._pause('贴吧黑名单要求核对登录或验证码',{code:receipt.code,captcha:receipt.captcha_present})
+      throw new TiebaError('贴吧黑名单要求核对登录或验证码','verification_required')
+    }
+    return read()
+  }
   emotes(args={}){return tiebaEmotes(args)}
   imageSources(row,coordinates){return tiebaRowImageSources(row,coordinates)}
   readImage(args={}){return this.vision.read(args)}
@@ -536,12 +756,12 @@ export class NativeTieba{
     const query=(incoming.length?incoming.map(row=>semanticMessageText(row.body,{platform:'tieba',conversation_id:row.target.conversation_id})).join(' '):recent?.query??'').slice(0,4000),hint=render(this.images({bar,query,limit:2,round_id:context.round_id??context.task_id??context.source_scope??''}))
     return hint
   }
-  styleRefs({bar,limit=4}={}){positive(limit,8);const profile=this.atmosphere.profile({bar});bar=profile.bar;if(profile.sample_count)return {bar,items:profile.samples.filter(row=>row.observed_at>=this._now()-30*86400000).slice(0,Math.min(2,limit)).map(row=>({text:row.text.slice(0,160),evidence_id:row.evidence_id,author_uid:row.author_uid,thread_id:row.thread_id,scene:row.scene})),qualified:profile.qualified,reference_only:true,not_persona_override:true};const items=[];for(const doc of this.store.listDocuments({type:'tieba_style_library',limit:1000}))if(doc.value.historical===false)for(const row of doc.value.bars){let key;try{key=canonicalBar(row.bar)}catch{continue}if(key===bar)for(const sample of row.samples)items.push({text:sample.text,likes:sample.likes})}items.sort((a,b)=>(b.likes??0)-(a.likes??0));return {bar,items:items.slice(0,limit).map(row=>({...row,text:row.text.slice(0,160)})),qualified:false,legacy_unverified:true,note:'旧样本缺少逐条作者和阅读证据，仅供核查，不作为当前吧内画像或自动表达建议。',reference_only:true,not_persona_override:true}}
+  styleRefs({bar,limit=4}={}){positive(limit,8);if(learningBarExcluded(this.store,bar))return {bar,items:[],learning_excluded:true};const profile=this.atmosphere.profile({bar});bar=profile.bar;if(profile.sample_count)return {bar,items:profile.samples.filter(row=>row.observed_at>=this._now()-30*86400000).slice(0,Math.min(2,limit)).map(row=>({text:row.text.slice(0,160),evidence_id:row.evidence_id,author_uid:row.author_uid,thread_id:row.thread_id,scene:row.scene})),qualified:profile.qualified,reference_only:true,not_persona_override:true};const items=[];for(const doc of this.store.listDocuments({type:'tieba_style_library',limit:1000}))if(doc.value.historical===false)for(const row of doc.value.bars){let key;try{key=canonicalBar(row.bar)}catch{continue}if(key===bar)for(const sample of row.samples)items.push({text:sample.text,likes:sample.likes})}items.sort((a,b)=>(b.likes??0)-(a.likes??0));return {bar,items:items.slice(0,limit).map(row=>({...row,text:row.text.slice(0,160)})),qualified:false,legacy_unverified:true,note:'旧样本缺少逐条作者和阅读证据，仅供核查，不作为当前吧内画像或自动表达建议。',reference_only:true,not_persona_override:true}}
   barStyle({bar}={}){const profile=this.atmosphere.profile({bar});return {bar:profile.bar,mode:profile.qualified?'observed':'insufficient_samples',qualified:profile.qualified,thread_count:profile.thread_count,author_count:profile.author_count,sample_count:profile.sample_count,scenes:profile.scenes,updated_at:profile.updated_at,reference_only:true,not_persona_override:true}}
   evolutionStatus(){const row=this.store.db.prepare("SELECT metadata_json FROM journal_events WHERE platform='tieba' AND json_extract(metadata_json,'$.subtype') IN ('tieba_evolution_control','tieba_evolution_state') ORDER BY recorded_at DESC,rowid DESC LIMIT 1").get();const data=row?JSON.parse(row.metadata_json):{};return {paused:data.paused===true,reason:data.reason??data.paused_reason??'',deterministic_style_only:true,persona_updates:'shared_learning_review',model_calls:0}}
   evolutionControl({paused}={},trusted_context={}){if(trusted_context.owner_authorized!==true||typeof paused!=='boolean')throw new TiebaError('只能由主人切换风格学习状态','owner_required');this._journal('tieba_evolution_control',{paused,reason:'主人设置',persona_unchanged:true},{event_key:randomUUID()});return this.evolutionStatus()}
   async observeStyle({bar,thread_id,page=1,session_id=''}={}){
-    this._assertRun();bar=barName(bar);thread_id=tiebaId(thread_id);if(this._settings().config.learning?.bar_style_enabled!==true||this.evolutionStatus().paused)return {bar,added:0,disabled:true,model_calls:0}
+    this._assertRun();bar=barName(bar);thread_id=tiebaId(thread_id);if(learningBarExcluded(this.store,bar)||this._settings().config.learning?.bar_style_enabled!==true||this.evolutionStatus().paused)return {bar,added:0,disabled:true,model_calls:0}
     const posts=await this._posts(thread_id,{page,limit:30,sort:1}),stored=await this._source({body:posts.map(row=>row.text).join('\n'),ref:TIEBA_HOST+'/p/'+thread_id,session_id,source_id:'style-source:'+thread_id+':'+page}),id='style-library-tieba',current=this.store.getDocument(id)
     if(current&&(current.type!=='tieba_style_library'||current.value.historical!==false))throw new TiebaError('当前风格库文档类型不一致','invalid_state')
     const value=clone(current?.value??{platform:'tieba',historical:false,bars:[]}),before=value.bars.find(row=>row.bar===bar),samples=[...(before?.samples??[])],seen=new Set(samples.map(row=>row.text));let added=0
@@ -580,27 +800,27 @@ export class NativeTieba{
       let server_id;try{server_id=tiebaId(receipt.post_id);if(action.kind==='tieba.post')tiebaId(receipt.thread_id)}catch{return result('unknown','服务器成功码缺少非零新pid/spid，未伪造确认或重发')}
       const reused=this.store.db.prepare("SELECT id FROM actions WHERE platform='tieba' AND status='confirmed' AND id<>? AND json_extract(receipt_json,'$.server_id')=? LIMIT 1").get(action.id,server_id)
       if(server_id===post_id||server_id===child_id||reused||action.kind==='tieba.reply'&&receipt.thread_id&&receipt.thread_id!==thread_id)return result('unknown','回执复用了已有楼层ID或线程不一致，未伪造新的发表；不自动重发')
-      const proof={source:'server_receipt',accepted:true,...(receipt.valid&&receipt.code===0?{code:0}:{raw_response_confirmed:false,confirmation_source:'exact_server_readback'}),server_id,...(receipt.thread_id?{thread_id:receipt.thread_id}:{}),...(post_id?{parent_post_id:post_id}:{}),...(child_id?{parent_sub_reply_id:child_id}:{}),...(profile_id?{reply_profile_id:profile_id}:{}),...(resolved?{reply_uid:resolved.uid}:{}),...(receipt.visible===undefined?{}:{visible:receipt.visible}),response_sha256:receipt.response_sha256,...(readback?{id_source:'exact_server_readback',readback}:{}),...(transport?{transport}:{}),...(recovered?{recovered_read_only:true}:{})}
+      const proof={source:'server_receipt',accepted:true,...(receipt.valid&&receipt.code===0?{code:0}:{raw_response_confirmed:false,confirmation_source:'exact_server_readback'}),server_id,account_uid:me.uid,...(receipt.thread_id?{thread_id:receipt.thread_id}:{}),...(post_id?{parent_post_id:post_id}:{}),...(child_id?{parent_sub_reply_id:child_id}:{}),...(profile_id?{reply_profile_id:profile_id}:{}),...(resolved?{reply_uid:resolved.uid}:{}),...(receipt.visible===undefined?{}:{visible:receipt.visible}),response_sha256:receipt.response_sha256,...(readback?{id_source:'exact_server_readback',readback}:{}),...(transport?{transport}:{}),...(recovered?{recovered_read_only:true}:{})}
       try{this._journal('publication_receipt',{action_id:action.id,operation:action.kind,bar,thread_id:receipt.thread_id||thread_id,post_id:server_id,code:receipt.valid?receipt.code:null,confirmation_source:readback?'exact_server_readback':'server_response',response_sha256:receipt.response_sha256},{status:'confirmed',event_key:action.id})}catch{}
       let memory_evidence_id
       try{if(this.store.getDocument('settings')?.value.memory?.enabled!==false){const input={platform:'tieba',conversation_id:'thread:'+(receipt.thread_id||thread_id),actor_uid:me.uid,kind:action.kind==='tieba.post'?'post':'reply',text:body,source_message_id:server_id,source_at:this._now(),visibility:'public',receipt:{ok:true,status:'sent',reply_id:server_id}},saved=this.memoryRuntime?await this.memoryRuntime.ingestActionReceipt(input):this.memory.recordEvidence({...input,direction:'out',source_type:'server_action',source:{kind:'server_action'}});memory_evidence_id=saved?.id;if(saved?.id&&resolved){const prior=this.store.getPlatformIdentity('tieba',resolved.uid),person=this.store.upsertPlatformIdentity({namespace:'tieba',platform_uid:resolved.uid,display_name:resolved.name,...(prior?{entity_id:prior.entity_id,role:prior.role}:{role:'person'})}),memory=this.memoryRuntime?.memory??this.memory;memory._relate('evidence',saved.id,'directed_to','entity',person.entity_id);memory._relate('action',action.id,'directed_to','entity',person.entity_id)}}}catch{try{this._journal('receipt_memory_pending',{action_id:action.id,server_id},{event_key:action.id})}catch{}}
       return {...result('confirmed',readback?'已严格回读确认新楼层、正文及所发表媒体':'贴吧服务器返回有效新楼层回执',proof),...(memory_evidence_id?{memory_evidence_id}:{})}
   }
-  async _confirmNewThread({thread_id,fid,cred,body,me,started_at}){
+  async _confirmNewThread({thread_id,fid,cred,body,me,started_at,mention_uid=''}){
     this._assertRun();if(/```|`|<pre\b|<code\b/i.test(body))return null
     const page=await this._postPage(tiebaId(thread_id),1,cred);this._assertRun()
     if(page.thread_id!==thread_id||page.forum_id!==fid||page.page?.current_page!==1||!/^[a-f0-9]{64}$/.test(page.response_sha256??''))return null
-    const visible=value=>value.replace(/[\r\n]/g,''),earliest=Math.floor(started_at/1000)*1000,candidates=page.posts.filter(row=>row.floor===1&&row.author_uid===me.uid&&Number.isSafeInteger(row.source_at)&&row.source_at>=earliest&&row.source_at<=this._now()+5000&&/^[1-9]\d*$/.test(row.post_id??'')&&typeof row.text==='string'&&visible(row.text)===visible(body)&&matchesTiebaMedia(row,{body,emotes:[],images:[]}))
+    const visible=value=>value.replace(/[\r\n]/g,''),earliest=Math.floor(started_at/1000)*1000,candidates=page.posts.filter(row=>row.floor===1&&row.author_uid===me.uid&&Number.isSafeInteger(row.source_at)&&row.source_at>=earliest&&row.source_at<=this._now()+5000&&/^[1-9]\d*$/.test(row.post_id??'')&&typeof row.text==='string'&&(mention_uid||visible(row.text)===visible(body))&&matchesTiebaMedia(row,{body,emotes:[],images:[],mention_uid}))
     if(candidates.length!==1)return null
-    const row=candidates[0];return {post_id:row.post_id,thread_id,author_uid:row.author_uid,source_at:row.source_at,floor:1,body_sha256:sha(body),response_sha256:page.response_sha256}
+    const row=candidates[0];return {post_id:row.post_id,thread_id,author_uid:row.author_uid,source_at:row.source_at,floor:1,body_sha256:sha(body),response_sha256:page.response_sha256,...(mention_uid?{mention_uid}:{})}
   }
-  async _confirmNewThreadFromFeed({before,bar,title,fid,cred,body,me,started_at}){
+  async _confirmNewThreadFromFeed({before,bar,title,fid,cred,body,me,started_at,mention_uid}){
     if(/```|`|<pre\b|<code\b/i.test(body)||!Array.isArray(before?.threads)||!before.threads.length)return null
     const ids=new Set(before.threads.map(row=>row.thread_id).filter(id=>/^[1-9]\d*$/.test(id))),maximum=[...ids].reduce((n,id)=>BigInt(id)>n?BigInt(id):n,0n);if(!maximum)return null
     const after=await this._bar(bar);this._assertRun();if(after.forum_id!==fid)return null
     const candidates=after.threads.filter(row=>row.title===title&&/^[1-9]\d*$/.test(row.thread_id??'')&&!ids.has(row.thread_id)&&BigInt(row.thread_id)>maximum)
     if(!candidates.length||candidates.length>3)return null
-    const matches=[];for(const row of candidates){const found=await this._confirmNewThread({thread_id:row.thread_id,fid,cred,body,me,started_at});if(found)matches.push({...found,title:row.title})}
+    const matches=[];for(const row of candidates){const found=await this._confirmNewThread({thread_id:row.thread_id,fid,cred,body,me,started_at,mention_uid});if(found)matches.push({...found,title:row.title})}
     return matches.length===1?matches[0]:null
   }
   _mediaRecoveryState(action,context){
@@ -615,10 +835,10 @@ export class NativeTieba{
     if(!context?.post_request_started||context.recovery_attempted||!this._mediaRecoveryState(action,context))return null
     if(sha((await this._credential()).header)!==context.credential_hash||!this._mediaRecoveryState(action,context))return null
     context.recovery_attempted=true
-    const {thread_id,post_id,child_id,profile_id,resolved,fid,cred,before,body,me,started_at,emotes,images}=context,readback=await this._confirmWebReply({thread_id,post_id,child_id,profile_id,resolved,fid,cred,before,body,me,started_at,emotes,images,expected_id:context.receipt?.post_id??''})
+    const {thread_id,post_id,child_id,profile_id,resolved,fid,cred,before,body,me,started_at,emotes,images}=context,readback=await this._confirmWebReply({thread_id,post_id,child_id,profile_id,resolved,fid,cred,before,body,me,started_at,emotes,images,mention_uid:action.target.mention?.uid??'',expected_id:context.receipt?.post_id??''})
     if(!readback||!/^[a-f0-9]{64}$/.test(readback.response_sha256??'')||!this._mediaRecoveryState(action,context)||sha((await this._credential()).header)!==context.credential_hash||!this._mediaRecoveryState(action,context))return null
     const receipt={...(context.receipt??{valid:false,code:null}),post_id:readback.post_id,thread_id,response_sha256:context.receipt?.response_sha256??readback.response_sha256}
-    return this._finalizePublication(action,{receipt,readback,bar:context.bar,thread_id,post_id,child_id,profile_id,resolved,body:child_id||profile_id?stripTiebaReplyPrefix(body,resolved.name):body,me,transport:context.transport,recovered:true})
+    return this._finalizePublication(action,{receipt,readback,bar:context.bar,thread_id,post_id:context.topic_post_id??post_id,child_id,profile_id,resolved,body:child_id||profile_id?stripTiebaReplyPrefix(body,resolved.name):body,me,transport:context.transport,recovered:true})
   }
   async submit(action,{mark_network_started,round_id}={}){
     const scope=currentRunScope();this._assertRun(scope)
@@ -627,12 +847,19 @@ export class NativeTieba{
     try{
       const storedAction=this._action(action),prepared=JSON.parse(storedAction.metadata_json).prepared_in,roundScope=round_id??prepared?.round_id??'';if(typeof roundScope!=='string'||roundScope.length>512||/[\0\r\n]/.test(roundScope)||prepared?.round_id&&round_id!==undefined&&prepared.round_id!==round_id)throw new TiebaError('发表批次与可信来源不一致','invalid_action_lease');if(this.inflight.has(action.id))return result('blocked','同一贴吧动作正在处理');this.inflight.add(action.id);owns=true;this._enabled()
       if(typeof mark_network_started!=='function')throw new TiebaError('缺少原生发表回调','invalid_action_lease')
-      const cfg=this._settings().config,target=action.target,bar=barName(target.bar),body=text(action.body,3000),publication=['tieba.reply','tieba.post'].includes(action.kind),sub=!!target.post_id||!!target.sub_reply_id,images=target.asset_ids??[]
-      const checkBarIgnore=()=>{if(action.kind==='tieba.reply'&&tiebaBarRepliesIgnored(this._settings().config,bar))throw new TiebaError('主人已永久忽略此吧来信，已跳过回复','permission_denied')}
-      checkBarIgnore()
+      const cfg=this._settings().config,target=action.target,bar=barName(target.bar),body=text(action.body,3000),publication=['tieba.reply','tieba.post'].includes(action.kind),images=target.asset_ids??[],mention_uid=target.mention?.uid??''
+      const source=this._incomingReplySource(action),topicMention=!!source?.topic_mention_account_uid
+      if(topicMention&&(target.reply_profile_id||mention_uid))throw new TiebaError('回应主楼艾特不能同时改为指定主页或额外艾特','invalid_target')
+      const sub=!topicMention&&(!!target.post_id||!!target.sub_reply_id)
+      const checkReplyIgnore=()=>{
+        if(action.kind!=='tieba.reply')return
+        if(tiebaBarRepliesIgnored(this._settings().config,bar))throw new TiebaError('主人已永久忽略此吧来信，已跳过回复','permission_denied')
+      }
+      checkReplyIgnore()
       const checkTopic=()=>{
         if(action.kind!=='tieba.post')return
         if(this._settings().config.permissions?.new_thread!==true)throw new TiebaError('当前设置未允许发新帖','permission_denied')
+        if(mention_uid&&(this._settings().config.permissions?.topic_mention!==true||tiebaReplyPaused(this._settings().config,mention_uid,this._now())))throw new TiebaError('当前未允许在主题帖艾特此账号','permission_denied')
         try{this.rounds.assertTiebaTopic(roundScope,bar)}catch(error){throw new TiebaError(error.message,'permission_denied')}
       }
       checkTopic()
@@ -649,39 +876,66 @@ export class NativeTieba{
       checkReplyIntent()
       if(action.kind==='tieba.reply'&&!target.post_id&&(target.sub_reply_id||target.reply_uid||target.reply_profile_id||target.target_name))throw new TiebaError('回复他人必须有真实父楼坐标，未改发新楼','invalid_target')
       if(!Array.isArray(images)||images.length>1||images.length&&action.kind!=='tieba.reply')throw new TiebaError('贴吧图片暂支持评论或楼中楼单图，不改发文字或切换楼层','unsupported_image_target')
+      if(mention_uid&&images.length)throw new TiebaError('当前插件通道无法在同一新楼发送图片和真实艾特，请用贴吧官网编辑器','unsupported_image_target')
       if(action.kind==='tieba.post'&&emotes.length)throw new TiebaError('贴吧自带表情暂支持回帖与楼中楼，未改发其他位置','unsupported_image_target')
       if(images.length&&(cfg.permissions?.images!==true))throw new TiebaError('贴吧图片发表尚未启用','permission_denied')
       const encrypted=action.kind==='tieba.post'?target.encrypt_replies===true:action.kind==='tieba.reply'&&tiebaThreadUsesEncryptedReplies(this.store,target.thread_id)
       const plaintext=encrypted?decodeTiebaPublicText(body,{redact:false}):body
-      if(plaintext===null||encrypted&&(images.length||emotes.length))throw new TiebaError('此帖要求可校验的加密正文，未发表','invalid_input')
+      if(plaintext===null||encrypted&&(images.length||emotes.length||mention_uid))throw new TiebaError('此帖要求可校验的加密正文，未发表','invalid_input')
       const publicText=action.kind==='tieba.post'?text(target.title,30)+'\n'+plaintext:plaintext
       if(publication&&(!outboundAllowed(publicText)||redactText(publicText)!==publicText))throw new TiebaError('正文或标题含私密资源或凭据，未发表','invalid_input')
+      const checkOperatorPrivacy=()=>{
+        if(publication&&tiebaPrivateOperatorDisclosure(this.store,{text:publicText,thread_id:target.thread_id}))throw new TiebaError(TIEBA_PRIVATE_OPERATOR_ERROR,'permission_denied')
+      }
+      checkOperatorPrivacy()
       if(encrypted)assertTiebaPublishableBody(plaintext,[],{reply:action.kind==='tieba.reply'})
-      if(action.kind==='tieba.reply'&&(!body.trim().length&&!images.length&&!emotes.length||body.length>(sub?300:400)))throw new TiebaError('回帖正文长度不符合当前通道要求','invalid_input')
+      if(action.kind==='tieba.reply'&&(!body.trim().length&&!images.length&&!emotes.length||sub&&body.length>300||encrypted&&body.length>400))throw new TiebaError('回帖正文长度不符合当前通道要求','invalid_input')
       if(action.kind==='tieba.post'&&(text(target.title,30).trim().length<4||body.trim().length<10||body.length>2000))throw new TiebaError('标题或发帖正文长度不符合要求','invalid_input')
-      if(cfg.expression?.tone_gate_enabled&&action.kind==='tieba.reply'&&/希望对你有帮助|如有疑问|请随时|建议您|值得注意的是|不难看出|从某种意义上/.test(maskSpeechText(plaintext).text))throw new TiebaError('正文命中已开启的客服腔门禁，原稿未改写','tone_gate')
-      const checkIncomingDecision=()=>{const source=this._incomingReplySource(action);if(source&&!source.manual&&!hasContextualTiebaReplyDecision(this.store,source))throw new TiebaError('这条来信没有确认在和自己对话，或已决定不接话，未发表','participation_paused');return source}
+      const serviceWording=action.kind==='tieba.reply'&&/希望对你有帮助|如有疑问|请随时|建议您|值得注意的是|不难看出|从某种意义上/.test(maskSpeechText(plaintext).text)
+      const checkSpeech=()=>{if(serviceWording&&nativeSpeechSettings(this.store).value.enabled)throw new TiebaError('表达提醒拦下了含客服套话的回帖，已保留原稿','tone_gate')}
+      checkSpeech()
+      const checkIncomingDecision=()=>{
+        const source=this._incomingReplySource(action)
+        if(source?.reply_tone_until&&this._now()>=source.reply_tone_until)throw new TiebaError('临时回复语气已到期，未发送此前生成的回复','permission_denied')
+        if(source&&!source.manual&&!hasContextualTiebaReplyDecision(this.store,source))throw new TiebaError('这条来信没有确认在和自己对话，或已决定不接话，未发表','participation_paused')
+        if(source&&tiebaFactContinuityIssue(source.source_text,plaintext,source.events))throw new TiebaError(TIEBA_FACT_CONTINUITY_ERROR,'permission_denied')
+        return source
+      }
       const incoming=checkIncomingDecision()
       const credentialRef=this._settings().value.credential_ref,cred=await this._credential(),auth=await this._tbs(cred);if([...(cred.secrets??[]),auth.tbs].some(value=>value.length>=8&&publicText.includes(value)))throw new TiebaError('正文包含当前私密认证内容，未发表','invalid_input');const me=await this._self(cred),forum=await this._bar(bar);const fid=tiebaId(forum.forum_id)
       let resolved=null,thread_id='',post_id='',child_id='',profile_id='',parent_floor=0,image=null,reply_source_at=action.created_at,thread_reply_source_at=null
       if(action.kind==='tieba.reply'){
         thread_id=tiebaId(target.thread_id)
+        if(topicMention){
+          const root=await this._resolvePostTarget(thread_id,tiebaId(target.post_id),fid,cred)
+          if(root.floor!==1||root.author_uid!==source.actor_uid||me.uid!==source.topic_mention_account_uid||me.uid===root.author_uid||
+            accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id)!==me.uid||!root.mention_uids?.includes(me.uid)||target.reply_uid&&target.reply_uid!==root.author_uid)
+            throw new TiebaError('未核实原帖作者和主楼艾特，未发表','target_not_resolved')
+          resolved={uid:root.author_uid,name:root.author?.name_show??''}
+        }
         if(sub){post_id=tiebaId(target.post_id);child_id=target.sub_reply_id?tiebaId(target.sub_reply_id):'';if(child_id===post_id)throw new TiebaError('父楼ID不能当作子楼ID','invalid_target');const parent=await this._resolvePostTarget(thread_id,post_id,fid,cred);if(parent.floor===1&&!child_id&&parent.reply_count===0)throw new TiebaError('帖子主题楼没有可用楼中楼，明确指定的目标不会改发新楼；评论帖子主题应不带post_id','invalid_target');parent_floor=parent.floor;reply_source_at=parent.source_at||reply_source_at;thread_reply_source_at=Number.isSafeInteger(parent.source_at)&&parent.source_at>0?parent.source_at:null;profile_id=target.reply_profile_id??'';if(profile_id&&child_id)throw new TiebaError('主页引用与具体子楼引用不能混用','invalid_target');resolved=profile_id?await this._profile(profile_id,cred):{uid:tiebaId(parent.author_uid),name:'',portrait:''};if(child_id){const child=await this._resolveSubTarget(thread_id,post_id,child_id,fid,cred);reply_source_at=child.source_time?child.source_time*1000:reply_source_at;thread_reply_source_at=Number.isSafeInteger(child.source_time)&&child.source_time>0?child.source_time*1000:null;resolved={uid:tiebaId(child.author.uid),name:child.author.name_show,portrait:child.author.portrait}}if(target.reply_uid&&tiebaId(target.reply_uid)!==resolved.uid)throw new TiebaError('冻结的回复UID与实际目标作者不一致','invalid_target');if(resolved.uid===me.uid){if(child_id||profile_id||target.reply_uid)throw new TiebaError('不能把自己当作回复对象','invalid_target');resolved=null}}
       }
-      const checkReplyPause=()=>{checkBarIgnore();const source=checkIncomingDecision();if(action.kind==='tieba.reply'&&(tiebaThreadReplyPaused(this._settings().config,target.thread_id,this._now(),source?.source_at??(sub?thread_reply_source_at:action.created_at),{unknown_source_blocks:true})||tiebaThreadReplyPaused(this._settings().config,target.thread_id,this._now(),action.created_at,{unknown_source_blocks:true})))throw new TiebaError('主人已暂停回复此帖；暂停期间旧消息不补回','permission_denied');if(source&&this.participation?.paused({platform:'tieba',...source}))throw new TiebaError('当前来信已选择暂不接话','participation_paused');if(action.kind==='tieba.reply'&&tiebaReplyPaused(this._settings().config,resolved?.uid??target.reply_uid,this._now(),reply_source_at))throw new TiebaError('主人已临时暂停回复此贴吧账号','permission_denied')}
+      if(mention_uid){
+        if(accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id)!==me.uid)throw new TiebaError('当前登录账号与插件绑定的贴吧账号不一致，未提交新楼艾特','account_changed')
+        resolved=await this._profile(target.mention.profile_id,cred)
+        if(resolved.uid!==mention_uid||resolved.uid===me.uid)throw new TiebaError('新楼艾特账号与已核验的主页不一致','invalid_target')
+      }
+      const checkReplyPause=()=>{checkReplyIgnore();const source=checkIncomingDecision();
+        if(action.kind==='tieba.reply'&&(tiebaThreadReplyPaused(this._settings().config,target.thread_id,this._now(),source?.source_at??(sub?thread_reply_source_at:action.created_at),{unknown_source_blocks:true})||tiebaThreadReplyPaused(this._settings().config,target.thread_id,this._now(),action.created_at,{unknown_source_blocks:true})))throw new TiebaError('主人已暂停回复此帖；暂停期间旧消息不补回','permission_denied');if(source&&this.participation?.paused({platform:'tieba',...source}))throw new TiebaError('当前来信已选择暂不接话','participation_paused');if(action.kind==='tieba.reply'&&tiebaReplyPaused(this._settings().config,resolved?.uid??target.reply_uid,this._now(),reply_source_at))throw new TiebaError('主人已临时暂停回复此贴吧账号','permission_denied')}
       checkReplyPause()
       if(images.length){if(!this.assets?.read)throw new TiebaError('原生图片仓库尚未接入','invalid_asset');let asset;try{asset=await abortableRun(this.assets.read(text(images[0],160)),scope)}catch{this._assertRun(scope);throw new TiebaError('配图素材无法读取：引用未登记或文件校验失败，请重新从素材列表选择','invalid_asset')}this._assertRun(scope);if(!/^image\/(?:png|jpeg|gif|webp)$/.test(asset.media_type)||asset.bytes.length>2*1024*1024)throw new TiebaError('贴吧图片类型或容量不符合原图床限制','invalid_asset');if(!canPublishAsset(asset,{platform:'tieba',bar}))throw new TiebaError('图片未获本吧发表许可','invalid_asset');const entries=(asset.manifest.catalog_entries??[]).filter(row=>row.historical!==true&&['tieba_images','shared_stickers'].includes(row.collection));let last=Math.max(0,...entries.map(row=>row.last_used_at??0));for(const row of this.store.db.prepare("SELECT source_at FROM journal_events WHERE platform='tieba' AND json_extract(metadata_json,'$.subtype')='image_upload_attempt' AND json_extract(metadata_json,'$.asset_id')=?").all(asset.id))last=Math.max(last,row.source_at??0);if(last&&this._now()-last<86400000)throw new TiebaError('这张图片仍在24小时使用冷却内','minimum_gap');const high=this._highWater('image',shanghaiTime(this._now()).date);if(high.used>=(cfg.limits?.image_per_day??10))throw new TiebaError('贴吧图片当天额度已用完','daily_limit');image=asset}
-      const onWrite=async()=>{this._assertRun(scope);checkReplyPause();checkReplyIntent();const row=this.store.db.prepare('SELECT status,request_digest,metadata_json FROM actions WHERE id=?').get(action.id),metadata=row?JSON.parse(row.metadata_json):{};if(!row||!['leased','submitting'].includes(row.status)||row.request_digest!==action.request_digest||metadata.lease_until<=this._now())throw new TiebaError('贴吧发表租约已结束','invalid_action_lease');if(this._settings().value.credential_ref!==credentialRef||sha((await this._credential()).header)!==sha(cred.header))throw new TiebaError('账号登录态已变化，原动作未继续发送','account_changed');this._assertRun(scope);checkReplyPause();checkReplyIntent();checkTopic();if(!marked){if(publication)this._reserveAction(action,sub,image?1:0,roundScope);await mark_network_started();this._assertRun(scope);const checked=this.store.db.prepare('SELECT status,metadata_json FROM actions WHERE id=?').get(action.id),meta=checked?JSON.parse(checked.metadata_json):{};if(checked?.status!=='submitting'||meta.network_started!==true||meta.lease_until<=this._now())throw new TiebaError('原生发表开始状态未持久确认或已过期','invalid_action_lease');marked=true}}
+      const onWrite=async()=>{this._assertRun(scope);checkReplyPause();checkReplyIntent();const row=this.store.db.prepare('SELECT status,request_digest,metadata_json FROM actions WHERE id=?').get(action.id),metadata=row?JSON.parse(row.metadata_json):{};if(!row||!['leased','submitting'].includes(row.status)||row.request_digest!==action.request_digest||metadata.lease_until<=this._now())throw new TiebaError('贴吧发表租约已结束','invalid_action_lease');if(this._settings().value.credential_ref!==credentialRef||sha((await this._credential()).header)!==sha(cred.header))throw new TiebaError('账号登录态已变化，原动作未继续发送','account_changed');this._assertRun(scope);checkReplyPause();checkReplyIntent();checkTopic();checkSpeech();checkOperatorPrivacy();if(!marked){if(publication)this._reserveAction(action,sub,image?1:0,roundScope);await mark_network_started();this._assertRun(scope);const checked=this.store.db.prepare('SELECT status,metadata_json FROM actions WHERE id=?').get(action.id),meta=checked?JSON.parse(checked.metadata_json):{};if(checked?.status!=='submitting'||meta.network_started!==true||meta.lease_until<=this._now())throw new TiebaError('原生发表开始状态未持久确认或已过期','invalid_action_lease');marked=true}}
       const publicationBody=child_id||profile_id?stripTiebaReplyPrefix(body,resolved.name):body
       if(action.kind==='tieba.reply'&&!publicationBody.trim()&&!emotes.length&&!image)throw new TiebaError('回复正文为空，请填写引用之后的正文','invalid_input')
       let replyPrefix=''
+      if(mention_uid)try{replyPrefix=compileTiebaFloorMention(resolved)}catch(error){throw new TiebaError(error.message,'invalid_target')}
       if(child_id||profile_id){
         const name=resolved.name.replace(/[(),#\r\n]/g,''),portrait=/^([a-z0-9_.%-]+)(?:\?t=\d{1,16})?$/i.exec(resolved.portrait)?.[1]
         if(!name||!portrait)throw new TiebaError('目标作者无法安全构造引用','invalid_target')
         replyPrefix='回复 #(reply, '+portrait+', '+name+') :'
       }
-      const webReply=action.kind==='tieba.reply',richReply=webReply&&!!(emotes.length||image),wapReply=richReply&&!!image&&!sub,appMediaReply=webReply&&(emotes.length>0&&!image||sub&&!!image),before=webReply?(sub?await this._subTail(thread_id,post_id,fid,cred):await this._replyTail(thread_id,fid,cred)):null,started_at=this._now()
-      if(incoming){const existing=await this._existingIncomingReply(incoming,{cred,me,before:sub?before:undefined});if(existing){this._journal('incoming_already_replied',{action_id:action.id,...existing},{status:'recorded',event_key:action.id});return result('blocked','此来信已有本账号回复，已跳过重复发送',{source:'server_state_read',accepted:false,duplicate_reply:true,...existing})}}
+      const webReply=action.kind==='tieba.reply',richReply=webReply&&!!(emotes.length||image),wapReply=richReply&&!!image&&!sub,appMediaReply=webReply&&!wapReply&&(!!mention_uid||emotes.length>0||sub&&!!image),before=webReply?(sub?await this._subTail(thread_id,post_id,fid,cred):await this._replyTail(thread_id,fid,cred)):null,started_at=this._now()
+      if(incoming){const existing=await this._existingIncomingReply(incoming,{cred,me,before:sub||topicMention?before:undefined});if(existing){this._journal('incoming_already_replied',{action_id:action.id,...existing},{status:'recorded',event_key:action.id});return result('blocked','此来信已有本账号回复，已跳过重复发送',{source:'server_state_read',accepted:false,duplicate_reply:true,...existing})}}
       let response,readback=null
       if(action.kind==='tieba.sign'||action.kind==='tieba.follow'||action.kind==='tieba.unfollow'){
         const signProof=()=>{const observed_at=this._now();return{source:'server_state_read',schema_id:'companion.tieba_sign_state',schema_version:1,operation:'tieba.sign',request_digest:action.request_digest,bar,forum_id:fid,account_uid:me.uid,signed:true,day:shanghaiTime(observed_at).date,observed_at,write_attempted:marked}}
@@ -709,22 +963,32 @@ export class NativeTieba{
         if(!wapUploadedImage)return this._failure(action,parseAddReceipt(upload.bytes),cred)
         if(!uploadedImage)return result('unknown','图片已上传，但官方回执缺少可核验的楼中楼图片标识和尺寸；正文未提交且不重试')
       }
-      if(richReply)recovery={scope,thread_id,post_id,child_id,profile_id,resolved:resolved?clone(resolved):null,fid,cred,before:clone(before),body,bar,me:clone(me),started_at,emotes:[...emotes],images:uploadedImage?[{...uploadedImage,asset_sha256:sha(image.bytes)}]:[],transport:wapReply?'wap_rich':'app_protobuf_media',credential_ref:credentialRef,credential_hash:sha(cred.header),account_entity_id:this._settings().value.account_entity_id,bound_uid:accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id),lease_token:JSON.parse(storedAction.metadata_json).lease_token,request_digest:action.request_digest,post_request_started:false,recovery_attempted:false,attempted_at:null,check_authority:()=>{checkReplyPause();checkReplyIntent()}}
+      if(richReply)recovery={scope,thread_id,post_id,child_id,profile_id,resolved:resolved?clone(resolved):null,fid,cred,before:clone(before),body,bar,me:clone(me),started_at,emotes:[...emotes],images:uploadedImage?[{...uploadedImage,asset_sha256:sha(image.bytes)}]:[],transport:topicMention?'topic_mention_reply':wapReply?'wap_rich':'app_protobuf_media',...(topicMention?{topic_post_id:target.post_id}:{}),credential_ref:credentialRef,credential_hash:sha(cred.header),account_entity_id:this._settings().value.account_entity_id,bound_uid:accountSourceUid(this.store,'tieba',this._settings().value.account_entity_id),lease_token:JSON.parse(storedAction.metadata_json).lease_token,request_digest:action.request_digest,post_request_started:false,recovery_attempted:false,attempted_at:null,check_authority:()=>{checkReplyPause();checkReplyIntent()}}
       const onReplyWrite=async()=>{
         await onWrite()
         if(publicationBody!==body)this.store.db.prepare("UPDATE actions SET metadata_json=json_set(metadata_json,'$.published_body_sha256',?) WHERE id=? AND status='submitting'").run(sha(publicationBody),action.id)
         if(recovery){const row=this.store.db.prepare('SELECT metadata_json FROM actions WHERE id=?').get(action.id),metadata=row?JSON.parse(row.metadata_json):{};recovery.post_request_started=true;recovery.attempted_at=metadata.attempted_at}
       }
       const paragraphTopic=action.kind==='tieba.post'&&!emotes.length&&/[\r\n]/.test(publicationBody)
-      const richBody=paragraphTopic?compileTiebaTopicParagraphs(publicationBody):wapReply?compileTiebaWapMedia(publicationBody,{emotes}):compileTiebaWebMedia(publicationBody,{emotes})
-      if(action.kind==='tieba.post')response=await this._http(TIEBA_HOST+'/f/commit/thread/add',{method:'POST',body:new URLSearchParams({ie:'utf-8',kw:bar,fid,tbs:auth.tbs,title:target.title,content:richBody,rich_text:'1',__type__:'thread',...(paragraphTopic?{basilisk:'1'}:{})}),cred,content_type:'application/x-www-form-urlencoded',write:true,onWrite,referer:TIEBA_HOST+'/f?kw='+encodeURIComponent(bar)})
+      const wireBody=webReply?compileTiebaReplyLineBreaks(publicationBody):publicationBody
+      const richBody=paragraphTopic?compileTiebaTopicParagraphs(wireBody):wapReply?compileTiebaWapMedia(wireBody,{emotes}):compileTiebaWebMedia(wireBody,{emotes})
+      if(action.kind==='tieba.post'&&mention_uid){
+        const app=await this._credential(true,'tiebac.baidu.com')
+        if(app.bduss!==cred.bduss)throw new TiebaError('贴吧登录账号未通过核验','account_changed')
+        const packet=encodeTopicWithMention({bduss:app.bduss,tbs:auth.tbs,forum_id:fid,bar,title:target.title,content:replyPrefix+wireBody,name_show:me.name_show||me.name})
+        const form=new FormData()
+        form.append('data',new Blob([packet],{type:'application/octet-stream'}),'file')
+        response=await this._http(TIEBA_APP+'/c/c/thread/add?format=protobuf',{method:'POST',body:form,cred:app,protobuf:true,write:true,onWrite})
+      }
+      else if(action.kind==='tieba.post')response=await this._http(TIEBA_HOST+'/f/commit/thread/add',{method:'POST',body:new URLSearchParams({ie:'utf-8',kw:bar,fid,tbs:auth.tbs,title:target.title,content:richBody,rich_text:'1',__type__:'thread',...(paragraphTopic?{basilisk:'1'}:{})}),cred,content_type:'application/x-www-form-urlencoded',write:true,onWrite,referer:TIEBA_HOST+'/f?kw='+encodeURIComponent(bar)})
       else if(appMediaReply){
-        const transport=replyPrefix+compileTiebaMedia(publicationBody,{emotes,images:uploadedImage?[uploadedImage]:[]})
-        const bytes=encodeTiebaAppMediaReply({thread_id,forum_id:fid,bar,content:transport,tbs:auth.tbs,bduss:cred.bduss,post_id,sub_reply_id:child_id,reply_uid:post_id?(resolved?.uid??me.uid):'',name_show:me.name_show||me.name,parent_floor}),form=new FormData();form.append('data',new Blob([bytes],{type:'application/octet-stream'}),'file')
+        const transport=replyPrefix+compileTiebaMedia(wireBody,{emotes,images:uploadedImage?[uploadedImage]:[]})
+        const stoken=mention_uid?/(?:^|;\s*)STOKEN=([^;]+)/.exec(cred.header)?.[1]:''
+        const bytes=encodeTiebaAppMediaReply({thread_id,forum_id:fid,bar,content:transport,tbs:auth.tbs,bduss:cred.bduss,...(stoken?{stoken}:{}),post_id,sub_reply_id:child_id,reply_uid:post_id?(resolved?.uid??me.uid):'',name_show:me.name_show||me.name,parent_floor}),form=new FormData();form.append('data',new Blob([bytes],{type:'application/octet-stream'}),'file')
         response=await this._http(TIEBA_APP+'/c/c/post/add?cmd=309731&format=protobuf',{method:'POST',body:form,cred,protobuf:true,write:true,onWrite:onReplyWrite})
       }
       else if(wapReply){
-        const transport=child_id?'回复 '+resolved.name.replace(/[\r\n]/g,'')+' :'+richBody:richBody,fields={co:transport,_t:String(this._now()),tag:'11',upload_img_info:uploadedImage?.image_info??'',fid,src:'1',word:bar,tbs:auth.tbs,z:thread_id,lp:'6026',nick_name:me.name_show||me.name,...(sub?{pid:post_id,floor:String(parent_floor)}:{}),...(child_id?{lzl_id:child_id}:{})}
+        const fields={co:richBody,_t:String(this._now()),tag:'11',upload_img_info:uploadedImage?.image_info??'',fid,src:'1',word:bar,tbs:auth.tbs,z:thread_id,lp:'6026',nick_name:me.name_show||me.name}
         response=await this._http(TIEBA_HOST+'/mo/q/apubpost',{method:'POST',body:new URLSearchParams(fields),cred,content_type:'application/x-www-form-urlencoded',write:true,onWrite:onReplyWrite,referer:TIEBA_HOST+'/p/'+thread_id})
       }
       else if(webReply){
@@ -739,25 +1003,26 @@ export class NativeTieba{
       // readback. No second submission, fallback endpoint or changed body.
       if(!response.response.ok||!receipt.valid||receipt.code!==0){
         if(!(webReply&&marked&&response.response.ok&&response.bytes.length===0&&!receipt.captcha_present))return this._failure(action,receipt,cred)
-        for(let attempt=0;attempt<3&&!readback;attempt++){this._assertRun(scope);readback=await this._confirmWebReply({thread_id,post_id,child_id,profile_id,resolved,fid,cred,before,body,me,started_at,emotes,images:uploadedImage?[{...uploadedImage,asset_sha256:sha(image.bytes)}]:[]})}
+        for(let attempt=0;attempt<3&&!readback;attempt++){this._assertRun(scope);readback=await this._confirmWebReply({thread_id,post_id,child_id,profile_id,resolved,fid,cred,before,body,me,started_at,emotes,mention_uid,images:uploadedImage?[{...uploadedImage,asset_sha256:sha(image.bytes)}]:[]})}
         if(!readback)return this._failure(action,receipt,cred)
         receipt={...receipt,post_id:readback.post_id}
       }
-      if(webReply&&(!receipt.post_id||emotes.length||uploadedImage)){
+      if(webReply&&(!receipt.post_id||emotes.length||uploadedImage||mention_uid)){
         if(receipt.captcha_present){this._pause('官方发表响应要求验证，未确认发表',{captcha:true});return result('unknown','官方响应要求验证且没有新楼层ID，未确认或重发')}
         try{const json=JSON.parse(response.text);this._journal('publication_response_shape',{action_id:action.id,top_keys:Object.keys(json).slice(0,30),data_keys:json.data&&typeof json.data==='object'?Object.keys(json.data).slice(0,30):[],server_post_id:receipt.post_id??'',response_sha256:receipt.response_sha256},{event_key:action.id})}catch{}
-        for(let attempt=0;attempt<3&&!readback;attempt++){this._assertRun(scope);readback=await this._confirmWebReply({thread_id,post_id,child_id,profile_id,resolved,fid,cred,before,body,me,started_at,emotes,images:uploadedImage?[{...uploadedImage,asset_sha256:sha(image.bytes)}]:[],expected_id:receipt.post_id??''})}
+        for(let attempt=0;attempt<3&&!readback;attempt++){this._assertRun(scope);readback=await this._confirmWebReply({thread_id,post_id,child_id,profile_id,resolved,fid,cred,before,body,me,started_at,emotes,mention_uid,images:uploadedImage?[{...uploadedImage,asset_sha256:sha(image.bytes)}]:[],expected_id:receipt.post_id??''})}
         if(!readback)return result('unknown','严格回读尚未唯一核对正文、回复对象和所发表媒体；保留原稿且不重发')
         receipt={...receipt,post_id:readback.post_id}
       }
-      if(action.kind==='tieba.post'&&!/^[1-9]\d*$/.test(receipt.post_id??'')){
+      if(action.kind==='tieba.post'&&(mention_uid||!/^[1-9]\d*$/.test(receipt.post_id??''))){
         if(receipt.captcha_present)return this._failure(action,receipt,cred)
-        try{readback=/^[1-9]\d*$/.test(receipt.thread_id??'')?await this._confirmNewThread({thread_id:receipt.thread_id,fid,cred,body,me,started_at}):await this._confirmNewThreadFromFeed({before:forum,bar,title:target.title,fid,cred,body,me,started_at})}catch{this._assertRun(scope)}
-        if(!readback)return result('unknown','已作原生只读核验，但新主题、首楼作者、正文、吧名或时间尚未唯一核对；保留原稿且不重发',{source:'server_receipt',accepted:false,code:receipt.code,...(/^[1-9]\d*$/.test(receipt.thread_id??'')?{thread_id:receipt.thread_id}:{}),response_sha256:receipt.response_sha256})
+        try{readback=/^[1-9]\d*$/.test(receipt.thread_id??'')?await this._confirmNewThread({thread_id:receipt.thread_id,fid,cred,body,me,started_at,mention_uid}):await this._confirmNewThreadFromFeed({before:forum,bar,title:target.title,fid,cred,body,me,started_at,mention_uid})}catch{this._assertRun(scope)}
+        if(!readback)return result('unknown','贴吧尚未回读确认新主题及其内容，保留原稿且不重发',{source:'server_receipt',accepted:false,code:receipt.code,...(/^[1-9]\d*$/.test(receipt.thread_id??'')?{thread_id:receipt.thread_id}:{}),response_sha256:receipt.response_sha256})
         receipt={...receipt,post_id:readback.post_id,thread_id:readback.thread_id}
       }
       if(action.kind==='tieba.post'&&emotes.length){let page;try{page=await this._postPage(tiebaId(receipt.thread_id),1,cred)}catch{};const row=page?.posts.find(row=>row.post_id===receipt.post_id&&row.author_uid===me.uid);if(!row||!matchesTiebaMedia(row,{body,emotes}))return result('unknown','主题表情尚未通过官方回读核验，未重发')}
-      return await this._finalizePublication(action,{receipt,readback,bar,thread_id,post_id,child_id,profile_id,resolved,body:publicationBody,me,transport:webReply?(wapReply?'wap_rich':appMediaReply?'app_protobuf_media':'web_form'):''})
+      if(topicMention&&!receipt.thread_id)receipt={...receipt,thread_id}
+      return await this._finalizePublication(action,{receipt,readback,bar,thread_id,post_id:topicMention?target.post_id:post_id,child_id,profile_id,resolved,body:publicationBody,me,transport:webReply?(topicMention?'topic_mention_reply':wapReply?'wap_rich':appMediaReply?'app_protobuf_media':'web_form'):''})
     }catch(error){
       let recovered=null,recovery_error
       if(recovery&&(!(error instanceof TiebaError)||['invalid_response','read_failed'].includes(error.code)))try{recovered=await this._recoverMediaPublication(action,recovery)}catch(failure){recovery_error=publicationErrorInfo(failure)}

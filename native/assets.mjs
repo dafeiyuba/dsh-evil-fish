@@ -87,6 +87,9 @@ const KINDS=new Set(['image','sticker','voice','audio','video','file','attachmen
 const MIME_ALIASES={'image/jpg':'image/jpeg','audio/x-wav':'audio/wav','audio/wave':'audio/wav','audio/x-silk':'audio/silk','application/x-zip-compressed':'application/zip','text/json':'application/json'}
 const LIMITS={image:20*1024*1024,sticker:20*1024*1024,voice:20*1024*1024,audio:32*1024*1024,video:100*1024*1024,file:32*1024*1024,attachment:32*1024*1024,source:16*1024*1024,diary:16*1024*1024,report:16*1024*1024,knowledge:16*1024*1024,subtitle:16*1024*1024}
 const MAX_READ=Math.max(...Object.values(LIMITS))
+const PUBLIC_VIEW_TTL=15*60*1000
+const MAX_PUBLIC_VIEW_BYTES=48*1024*1024
+const MAX_PUBLIC_VIEWS=32
 function mediaType(value){if(typeof value!=='string'||value.length>160||/[\0\r\n]/.test(value))throw new Error('素材类型无效');const base=value.toLowerCase().split(';')[0].trim();return MIME_ALIASES[base]??base}
 function inspectBytes(bytes,declared,kind){
   if(!KINDS.has(kind)||!bytes.length&&['image','sticker','voice','audio','video'].includes(kind)||bytes.length>LIMITS[kind])throw new Error('素材类型或字节数超过支持范围')
@@ -130,6 +133,8 @@ export class NativeAssets{
   constructor(options={}){
     if(!isPlainObject(options)||Object.keys(options).some(key=>!['store','root'].includes(key)))throw new Error('NativeAssets选项无效')
     this.store=options.store;this.files=nativeResourceFiles(options.store,options.root)
+    this.publicViews=new Map()
+    this.publicViewBytes=0
   }
   _row(id){if(typeof id!=='string'||!/^asset:[a-f0-9]{64}$/.test(id))throw new Error('需要已登记原生asset_ref');this.store._open();return this.store.db.prepare('SELECT * FROM assets WHERE id=?').get(id)}
   read(id){
@@ -140,6 +145,48 @@ export class NativeAssets{
     inspectBytes(result.bytes,mediaType(row.media_type),row.kind)
     return {...publicRow(row),bytes:result.bytes}
   }
+  _publicViewKey(id,session_id){
+    if(typeof id!=='string'||!/^asset:[a-f0-9]{64}$/.test(id)||typeof session_id!=='string'||!session_id||session_id.length>1024||/[\0\r\n]/.test(session_id))return null
+    return session_id+'\0'+id
+  }
+  _dropPublicView(key){
+    const entry=this.publicViews.get(key)
+    if(entry){this.publicViewBytes-=entry.asset.byte_size;this.publicViews.delete(key)}
+  }
+  cachePublicImage({bytes:input,media_type,source_ref,platform,attribution},session_id){
+    this.store._open()
+    if(!['tieba','bilibili'].includes(platform)||!(input instanceof Uint8Array))throw new Error('临时看图需要公开平台图片')
+    const bytes=Buffer.from(input),kind='image',type=inspectBytes(bytes,mediaType(media_type),kind).media_type,sha256=hash(bytes),id='asset:'+sha256
+    const key=this._publicViewKey(id,session_id)
+    if(!key)throw new Error('临时图片必须绑定当前会话')
+    const source=safeSource(source_ref),visibility='public',created_at=this.store._now()
+    const source_kind=platform==='tieba'?'public_post_image':'public_comment_image'
+    const metadata=safeJson(validateJson({platform,source_kind,attribution,trust:'untrusted_source'},{object:true,maxBytes:8192}))
+    const manifest={...metadata,schema_version:1,visibility,registrations:[{kind,media_type:type,declared_media_type:media_type,source_ref:source,visibility,manifest:metadata}]}
+    const asset={id,kind,sha256,byte_size:bytes.length,media_type:type,created_at,source_ref:source,manifest,bytes}
+    this._dropPublicView(key)
+    for(const [older,entry] of this.publicViews)if(entry.expires_at<=created_at)this._dropPublicView(older)
+    while(this.publicViews.size>=MAX_PUBLIC_VIEWS||this.publicViewBytes+bytes.length>MAX_PUBLIC_VIEW_BYTES)this._dropPublicView(this.publicViews.keys().next().value)
+    this.publicViews.set(key,{asset,expires_at:created_at+PUBLIC_VIEW_TTL})
+    this.publicViewBytes+=bytes.length
+    return {id,media_type:type,byte_size:bytes.length}
+  }
+  readPublicImageView(id,session_id){
+    const key=this._publicViewKey(id,session_id),entry=this.publicViews.get(key)
+    if(!entry)return null
+    if(entry.expires_at<=this.store._now()){
+      this._dropPublicView(key)
+      return null
+    }
+    const {asset}=entry,row=this._row(id),bytes=Buffer.from(asset.bytes)
+    if(row?.media_type!==asset.media_type)return {...asset,manifest:structuredClone(asset.manifest),bytes}
+    const saved=publicRow(row)
+    // Keep durable catalog metadata, but the public provenance is valid for viewing only in this session.
+    const durable=Array.isArray(saved.manifest.registrations)?saved.manifest.registrations:[]
+    const registrations=[...durable,...structuredClone(asset.manifest.registrations)]
+    return {...saved,manifest:{...saved.manifest,registrations},bytes}
+  }
+  readForViewing(id,session_id){return this.readPublicImageView(id,session_id)??this.read(id)}
   put(input){
     if(!isPlainObject(input)||Object.keys(input).some(key=>!['bytes','kind','media_type','source_ref','manifest','visibility'].includes(key))||!Buffer.isBuffer(input.bytes)&&!(input.bytes instanceof Uint8Array))throw new Error('素材写入参数无效')
     this.store._write();if(this.store._depth)throw new Error('素材文件写入不能包在外层SQL事务内')

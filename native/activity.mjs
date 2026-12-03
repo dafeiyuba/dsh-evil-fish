@@ -1,3 +1,4 @@
+import {proactiveTiebaPostBars} from './round-policy.mjs'
 import { randomUUID,createHash } from 'node:crypto'
 import {canonicalBar} from './tieba-atmosphere.mjs'
 import { NativeStore } from './store.mjs'
@@ -11,11 +12,13 @@ import {nativeTaskClues,INCOMING_BATCH_CLUE_CHARS} from './task-prompt.mjs'
 import {tiebaBarRepliesIgnored,tiebaThreadReplyPaused} from './tieba-target.mjs'
 import {qqProactiveTargets} from './protocol/chat.js'
 import {isMoneyBudgetProvider} from './money-budget.mjs'
+import {TIEBA_INCOMING_CONTEXT_CHARS} from './tieba-incoming.mjs'
 
 const PLATFORMS=['qq','tieba','bilibili']
 const KINDS=['explore','incoming','chat','maintenance']
 const OPEN=['draft','queued','leased','running','blocked']
 const ACTIVE=['leased','running']
+const LIVE_STATUS=['queued','blocked',...ACTIVE]
 const SELECT='SELECT actions.*,CAST(body AS BLOB) AS body_bytes FROM actions'
 const PREFIX="kind IN ('activity.explore','activity.incoming','activity.chat','activity.maintenance')"
 const hash=value=>createHash('sha256').update(value).digest('hex')
@@ -87,7 +90,7 @@ export class NativeActivity {
   _save(state){const doc=this.store.putDocument({id:this.state_id,type:'activity_state',expected_revision:state.revision,value:state.value});state.revision=doc.revision}
   _get(id,internal=false){text(id,'activity id',160,true);return project(this.store.db.prepare(SELECT+' WHERE id=? AND '+PREFIX).get(id),{internal})}
   get(id){return this._get(id)}
-  _list(statuses){const conditions=[PREFIX],args=[];if(statuses){conditions.push('status IN ('+statuses.map(()=>'?').join(',')+')');args.push(...statuses)}return this.store.db.prepare(SELECT+' WHERE '+conditions.join(' AND ')+' ORDER BY created_at,id').all(...args).map(row=>project(row,{internal:true}))}
+  _list(statuses,platform){const conditions=[PREFIX],args=[];if(statuses){conditions.push('status IN ('+statuses.map(()=>'?').join(',')+')');args.push(...statuses)}if(platform!==undefined){conditions.push('platform=?');args.push(platform)}return this.store.db.prepare(SELECT+' WHERE '+conditions.join(' AND ')+' ORDER BY created_at,id').all(...args).map(row=>project(row,{internal:true}))}
   _block(state,platform){const now=this._now();return state.value.blocks.find(row=>row.platform===platform&&(row.until===null||row.until===undefined||row.until>now))}
   _event(task,name,extra={}){
     this.store.appendJournalEvent({event_key:'activity:'+task.id+':'+name+':'+randomUUID(),event_type:'log',platform:task.platform,direction:'internal',status:['leased','running'].includes(task.status)?'pending':task.status==='completed'?'recorded':task.status,
@@ -139,11 +142,16 @@ export class NativeActivity {
     this.store.db.prepare('INSERT INTO actions(id,platform,kind,target_json,body,body_digest,request_digest,status,source_evidence_id,created_at,updated_at,not_before,metadata_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(id,platform,kind,encode(target),body,hash(Buffer.from(body,'utf8')),request_digest,initial_status,source_evidence_id,now,now,not_before,encode(metadata))
     const task=this._get(id);this._event(task,'enqueued')
-    if(execution==='model'&&(human||trigger==='manual')&&!monitoredIncoming(task)){const state=this._state();state.value.idle.last_activity_at=now;this._save(state)}
+    if(execution==='model'&&(human||trigger==='manual')&&!monitoredIncoming(task)){
+      const state=this._state()
+      state.value.idle.last_activity_at=now
+      if(platform==='tieba')state.value.idle.tieba_last_activity_at=now
+      this._save(state)
+    }
     return {task,duplicate:false}
   }
   enqueueIncoming(input,{public_context=''}={}){
-    this.store._write();fields(input,['platform','kind','trigger','idempotency_key','target','body','source_evidence_id','not_before','estimated_tokens','human','heavy']);text(public_context,'公开引用上下文',4000)
+    this.store._write();fields(input,['platform','kind','trigger','idempotency_key','target','body','source_evidence_id','not_before','estimated_tokens','human','heavy']);text(public_context,'公开引用上下文',input.platform==='tieba'?TIEBA_INCOMING_CONTEXT_CHARS:4000)
     if(input?.kind!=='incoming'||input.execution!==undefined||input.initial_status!==undefined)throw Error('来信必须使用原生消息执行器')
     return this.store.transaction(()=>{
       const platform=choice(input.platform,PLATFORMS,'platform'),key=text(input.idempotency_key,'idempotency_key',512,true),id='activity:'+hash(encode([platform,'activity.incoming',key])),old=this._get(id,true),source=input.source_evidence_id?this.store.db.prepare('SELECT platform,source_type,direction,actor_uid,conversation_id,CAST(text AS BLOB) bytes FROM evidence WHERE id=?').get(input.source_evidence_id):null
@@ -257,10 +265,14 @@ export class NativeActivity {
     return tiebaThreadReplyPaused(this.store.getDocument('tieba')?.value.tieba,task.target.thread_id,this._now(),source?.source_at,{unknown_source_blocks:true})
   }
   _priorityTiebaReplies(tasks){
-    const priority=new Set()
+    const priority=new Map()
     if(!tasks.some(task=>task.platform==='tieba'&&task.kind==='activity.incoming'))return priority
-    const uids=new Set(this.store.db.prepare("SELECT platform_uid FROM platform_identities WHERE namespace='tieba' AND role='person' AND json_type(metadata_json,'$.owner_priority_reply')='true'").all().map(row=>row.platform_uid))
-    if(!uids.size)return priority
+    const uids=new Map(this.store.db.prepare("SELECT platform_uid FROM platform_identities WHERE namespace='tieba' AND role='person' AND json_type(metadata_json,'$.owner_priority_reply')='true'").all().map(row=>[row.platform_uid,4]))
+    const docId=this.store.getDocument('settings')?.value.platform_document_ids?.tieba??'tieba'
+    const config=this.store.getDocument(docId)?.value.tieba??{},threads=new Set(config.priority_reply_threads??[])
+    const now=this._now(),temporary=config.reply_tone_overrides??[]
+    for(const rule of temporary)if(rule.priority===true&&now<rule.until)uids.set(rule.actor_uid,Math.max(2,uids.get(rule.actor_uid)??0))
+    if(!uids.size&&!threads.size)return priority
     const source=this.store.db.prepare("SELECT 1 FROM evidence WHERE id=? AND platform='tieba' AND direction='in' AND source_type='user' AND visibility='public' AND actor_uid=? AND conversation_id=? AND text=?")
     const original=this.store.db.prepare(`SELECT json_extract(a.target_json,'$.actor_uid') uid
       FROM actions a JOIN evidence e ON e.id=a.source_evidence_id AND e.actor_uid=json_extract(a.target_json,'$.actor_uid')
@@ -279,28 +291,62 @@ export class NativeActivity {
         const target=linked.target
         const batch=linked.metadata.prepared_in?.round_id
         const matches=!target.reply_uid&&batch&&target.post_id?original.all(batch,target.thread_id,target.post_id,target.sub_reply_id??''):[]
-        if(uids.has(target.reply_uid)||matches.length===1&&uids.has(matches[0].uid))priority.add(task.id)
-      }else if(task.metadata.human===true&&task.target.channel==='comment'&&uids.has(task.target.actor_uid)&&source.get(task.source_evidence_id,task.target.actor_uid,task.target.conversation_id,task.body))priority.add(task.id)
+        const rank=Math.max(threads.has(target.thread_id)?3:0,uids.get(target.reply_uid??(matches.length===1?matches[0].uid:''))??0)
+        if(rank)priority.set(task.id,rank)
+      }else if(task.metadata.human===true&&task.target.channel==='comment'&&source.get(task.source_evidence_id,task.target.actor_uid,task.target.conversation_id,task.body)){
+        const target=task.target,conversation=target.conversation_id
+        const inThread=conversation==='thread:'+target.thread_id||conversation?.startsWith('thread:'+target.thread_id+':')
+        const rank=Math.max(inThread&&threads.has(target.thread_id)?3:0,uids.get(target.actor_uid)??0)
+        if(rank)priority.set(task.id,rank)
+      }
     }
     return priority
   }
   _idle(state,p){
     const now=this._now(),cfg=p.idle??{},phase=valleyDecision(now,p)
-    if(p.enabled!==true||cfg.enabled!==true||this.moneyBudgetEnabled()&&this.money.status().remaining_nano<=0||!phase.valley||now-state.value.idle.last_activity_at<(cfg.min_idle_ms??2700000))return
+    if(p.enabled!==true||cfg.enabled!==true||this.moneyBudgetEnabled()&&this.money.status().remaining_nano<=0||!phase.valley)return
+    const wait=cfg.min_idle_ms??2700000,idle=state.value.idle,globalIdle=now-idle.last_activity_at>=wait
+    const platformChoices=cfg.explore_platforms??['bilibili','tieba'],tiebaExploration=platformChoices.includes('tieba')
+    if(!globalIdle&&(!tiebaExploration||now<idle.next_explore_at))return
+    if(tiebaExploration&&idle.tieba_last_activity_at===undefined){
+      const row=this.store.db.prepare(`SELECT MAX(created_at) at FROM actions WHERE platform='tieba' AND kind IN ('activity.incoming','activity.explore')
+        AND json_extract(metadata_json,'$.execution')='model' AND (json_extract(metadata_json,'$.trigger')='manual'
+        OR kind='activity.explore' AND json_extract(metadata_json,'$.dispatch_started')=1)`).get()
+      idle.tieba_last_activity_at=row.at??idle.last_activity_at
+      this._save(state)
+    }
+    const tiebaIdle=now-(idle.tieba_last_activity_at??idle.last_activity_at)>=wait
+    if(!globalIdle&&!tiebaIdle)return
     const pending=[...this._list(['queued','leased','running']),...this._list(['blocked']).filter(task=>task.kind==='activity.explore'&&!task.metadata.dispatch_started&&!task.metadata.model_started)],active=pending.filter(task=>ACTIVE.includes(task.status)),models=active.filter(task=>task.metadata.execution==='model')
     const foreground=models.filter(task=>!monitoredIncoming(task))
     const gateOptions={include_batch:false,model_gate_cache:new Map()}
-    if(new Set(foreground.map(task=>task.metadata.batch_id||task.id)).size>=(p.batching?.max_concurrent??1)||pending.some(task=>task.status==='queued'&&task.metadata.execution==='model'&&!monitoredIncoming(task)&&new Set(models.filter(row=>row.platform===task.platform).map(row=>row.metadata.batch_id||row.id)).size<(p.batching?.max_per_platform??1)&&this._gate(task,state,p,gateOptions).reason==='ready'))return
+    if(new Set(foreground.map(task=>task.metadata.batch_id||task.id)).size>=(p.batching?.max_concurrent??1))return
+    const foregroundReady=pending.some(task=>task.status==='queued'&&task.metadata.execution==='model'&&!monitoredIncoming(task)&&new Set(models.filter(row=>row.platform===task.platform).map(row=>row.metadata.batch_id||row.id)).size<(p.batching?.max_per_platform??1)&&this._gate(task,state,p,gateOptions).reason==='ready')
     const choices=[]
-    const platforms=(cfg.explore_platforms??['bilibili','tieba']).filter(platform=>{const provider=this.store.getDocument('platform-state-'+platform)?.value;return ['tieba','bilibili'].includes(platform)&&!this._block(state,platform)&&!provider?.verification_required&&!(provider?.paused_until>now)&&!pending.some(task=>task.platform===platform&&task.metadata.execution==='model'&&!monitoredIncoming(task)&&(task.kind!=='activity.incoming'||ACTIVE.includes(task.status)||['ready','batching'].includes(this._gate(task,state,p,gateOptions).reason)))})
+    const platforms=platformChoices.filter(platform=>{
+      const idleHere=platform==='tieba'?tiebaIdle:platform==='bilibili'&&globalIdle&&!foregroundReady
+      const provider=this.store.getDocument('platform-state-'+platform)?.value
+      if(!idleHere||this._block(state,platform)||provider?.verification_required||provider?.paused_until>now)return false
+      return !pending.some(task=>task.platform===platform&&task.metadata.execution==='model'&&!monitoredIncoming(task)&&
+        !(platform==='tieba'&&task.kind==='activity.maintenance')&&
+        (task.kind!=='activity.incoming'||ACTIVE.includes(task.status)||['ready','batching'].includes(this._gate(task,state,p,gateOptions).reason)))
+    })
     if(platforms.length&&now>=state.value.idle.next_explore_at)choices.push({kind:'explore',at:state.value.idle.next_explore_at})
     const chats=qqProactiveTargets(p)
-    if(chats.length&&!pending.some(task=>task.platform==='qq')&&!this._block(state,'qq')&&!quietDecision(now,p).quiet&&now>=state.value.idle.next_chat_at)choices.push({kind:'chat',at:state.value.idle.next_chat_at})
+    if(globalIdle&&!foregroundReady&&chats.length&&!pending.some(task=>task.platform==='qq')&&!this._block(state,'qq')&&!quietDecision(now,p).quiet&&now>=state.value.idle.next_chat_at)choices.push({kind:'chat',at:state.value.idle.next_chat_at})
     const next=choices.sort((a,b)=>a.at-b.at)[0]
     if(next?.kind==='explore'){
       const platform=platforms[state.value.idle.explore_cursor%platforms.length]
-      const result=this._enqueue({platform,kind:'explore',trigger:'autonomous',target:{autonomous:true},human:false,heavy:true})
-      if(!result.duplicate)state.value.idle.explore_cursor++
+      const cursor=state.value.idle.tieba_explore_cursor??0
+      const settings_id=this.store.getDocument('settings')?.value.platform_document_ids?.tieba??'tieba'
+      const postBars=platform==='tieba'?proactiveTiebaPostBars(this.store.getDocument(settings_id)?.value.tieba):[]
+      const bar=postBars.length&&cursor%3!==2?postBars[(cursor-Math.floor(cursor/3))%postBars.length]:''
+      const target=bar?{autonomous:true,suggested_bar:bar,proactive_topic_check:true}:{autonomous:true}
+      const result=this._enqueue({platform,kind:'explore',trigger:'autonomous',target,human:false,heavy:true})
+      if(!result.duplicate){
+        state.value.idle.explore_cursor++
+        if(platform==='tieba')state.value.idle.tieba_explore_cursor=cursor+1
+      }
       state.value.idle.next_explore_at=now+(cfg.explore_every_ms??5400000);this._save(state)
     }else if(next?.kind==='chat'){
       const target=chats[state.value.idle.chat_cursor%chats.length]
@@ -367,7 +413,7 @@ export class NativeActivity {
       if(p.enabled!==true)return {reason:'disabled'}
       if(idle)this._idle(state,p)
       const active=this._list(ACTIVE),models=active.filter(task=>task.metadata.execution==='model')
-      const candidates=this._list(['queued']).filter(task=>(platform===undefined||task.platform===platform)&&(execution===undefined||task.metadata.execution===execution)),queued=[]
+      const candidates=this._list(['queued'],platform).filter(task=>execution===undefined||task.metadata.execution===execution),queued=[]
       for(const task of candidates){
         if(this._barReplyIgnored(task))this._finishInvalid(task,'主人已永久忽略此吧来信，已跳过回复','cancelled')
         else if(this._threadReplySkipped(task))this._finishInvalid(task,'主人暂停此帖，截止前来信跳过且不补回','cancelled')
@@ -384,7 +430,12 @@ export class NativeActivity {
       // turn. Continuous new replies cannot starve that platform indefinitely.
       const priorityReplies=this._priorityTiebaReplies(ready)
       const directedReplies=new Set(ready.filter(directedTiebaIncoming).map(task=>task.id))
-      ready.sort((a,b)=>Number(b.metadata.execution==='publication')-Number(a.metadata.execution==='publication')||Number(b.metadata.trigger==='manual')-Number(a.metadata.trigger==='manual')||Number(dueExploration.has(b.id))-Number(dueExploration.has(a.id))||Number(priorityReplies.has(b.id))-Number(priorityReplies.has(a.id))||Number(directedReplies.has(b.id))-Number(directedReplies.has(a.id))||Number(b.metadata.human)-Number(a.metadata.human)||a.created_at-b.created_at||a.id.localeCompare(b.id))
+      const scheduledReplies=new Set()
+      if(queued.some(task=>task.platform==='tieba'&&task.metadata.execution==='publication')){
+        const rows=this.store.db.prepare("SELECT carrier.id FROM actions carrier JOIN actions linked ON linked.id=json_extract(carrier.target_json,'$.action_id') WHERE carrier.platform='tieba' AND carrier.kind='activity.incoming' AND carrier.status='queued' AND json_extract(carrier.metadata_json,'$.execution')='publication' AND linked.platform='tieba' AND linked.kind='tieba.reply' AND linked.status='queued' AND json_extract(linked.metadata_json,'$.scheduled_reply.expires_at')>?").all(this._now())
+        for(const row of rows)scheduledReplies.add(row.id)
+      }
+      ready.sort((a,b)=>Number(b.metadata.execution==='publication')-Number(a.metadata.execution==='publication')||Number(scheduledReplies.has(b.id))-Number(scheduledReplies.has(a.id))||Number(b.metadata.trigger==='manual')-Number(a.metadata.trigger==='manual')||Number(dueExploration.has(b.id))-Number(dueExploration.has(a.id))||(priorityReplies.get(b.id)??0)-(priorityReplies.get(a.id)??0)||Number(directedReplies.has(b.id))-Number(directedReplies.has(a.id))||Number(b.metadata.human)-Number(a.metadata.human)||a.created_at-b.created_at||a.id.localeCompare(b.id))
       let denied=null
       for(const first of ready){
         const publication=first.metadata.execution==='publication'
@@ -403,30 +454,37 @@ export class NativeActivity {
             this._finishInvalid(first,reason,'cancelled');continue
           }
           if(linked.status!=='queued'||!linked.approval_token){this._finishInvalid(first,'原稿需要明确授权','draft');continue}
+          // Both ordinary topics and replies use the same Tieba cooldown.
+          // Let a live scheduled slot use it first, including while it waits.
+          if(scheduledReplies.size&&first.platform==='tieba'&&['tieba.reply','tieba.post'].includes(linked.kind)&&!scheduledReplies.has(first.id))continue
         }
         const domain=this._batchDomain(first)
+        const modelSelection=encode(first.metadata.model_selection??null)
         const group=publication?[first]:ready.filter(task=>task.metadata.execution==='model'&&task.platform===first.platform&&task.kind===first.kind&&task.metadata.trigger===first.metadata.trigger&&task.metadata.human===first.metadata.human&&task.metadata.heavy===first.metadata.heavy
-          &&first.kind==='activity.incoming'&&this._batchDomain(task)===domain).slice(0,p.batching?.max_batch??5)
+          &&first.kind==='activity.incoming'&&encode(task.metadata.model_selection??null)===modelSelection&&this._batchDomain(task)===domain).slice(0,p.batching?.max_batch??5)
         if(!group.length)group.push(first)
-        const max=p.budget?.max_task_tokens??30000,tasks=[];let estimated_tokens=0
-        for(const task of group){const estimate=publication?0:task.metadata.estimated_tokens;if(tasks.length&&(estimated_tokens+estimate>max||first.platform==='tieba'&&first.kind==='activity.incoming'&&stringifyJson(nativeTaskClues([...tasks,task])).length>INCOMING_BATCH_CLUE_CHARS))break;tasks.push(task);estimated_tokens+=estimate}
+        const tasks=[];let estimated_tokens=0
+        for(const task of group){if(tasks.length&&first.platform==='tieba'&&first.kind==='activity.incoming'&&stringifyJson(nativeTaskClues([...tasks,task])).length>INCOMING_BATCH_CLUE_CHARS)break;tasks.push(task);estimated_tokens+=publication?0:task.metadata.estimated_tokens}
         const batch_id='activity-batch:'+randomUUID(),lease_token=randomUUID(),now=this._now(),lease_until=now+(p.batching?.lease_ms??900000)
         let reservation=null
         if(!publication){
           reservation=this.budget.reserve({id:batch_id,platform:first.platform,kind:first.kind,estimated_tokens,human:first.metadata.human,heavy:first.metadata.heavy,manual:first.metadata.trigger==='manual',trigger:first.metadata.trigger,token_exempt:this.token_budget_exempt?.(first)===true})
-          if(!reservation.allowed){denied=reservation;if(reservation.reason==='task_reservation_too_large')this._finishInvalid(first,'任务预留超出单轮上限','blocked');continue}
+          if(!reservation.allowed){denied=reservation;continue}
         }
         for(const task of tasks){
           const metadata={...task.metadata,attempts:(task.metadata.attempts??0)+1,lease_token,lease_until,batch_id,reservation_id:reservation?.reservation_id??'',model_started:false,dispatch_started:false,not_started:false,completed_at:null,actual_tokens:0,usage_known:false,last_error:'',...nativeProcessLeaseOwner(this.store)}
+          delete metadata.reply_tone_until
           this.store.db.prepare("UPDATE actions SET status='leased',metadata_json=?,updated_at=? WHERE id=? AND status='queued'").run(encode(metadata),now,task.id)
           task.metadata=metadata;task.status='leased';this._event(task,'leased')
         }
-        if(!publication&&!monitoredIncoming(first)&&this.background_model?.({kind:first.kind,platform:first.platform,tasks})!==true){state.value.idle.last_activity_at=now;this._save(state)}
-        const standardOutput=valleyDecision(now,p).valley||first.metadata.trigger==='manual'||first.metadata.human?p.model?.max_output_tokens??1800:p.model?.peak_max_output_tokens??900
-        const maxOutput=!publication&&first.platform==='tieba'&&first.kind==='activity.incoming'?p.model?.tieba_incoming_max_output_tokens??standardOutput:standardOutput
+        if(!publication&&!monitoredIncoming(first)&&this.background_model?.({kind:first.kind,platform:first.platform,tasks})!==true){
+          state.value.idle.last_activity_at=now
+          if(first.platform==='tieba'&&first.kind!=='activity.maintenance')state.value.idle.tieba_last_activity_at=now
+          this._save(state)
+        }
         return {batch:{id:batch_id,batch_id,platform:first.platform,kind:first.kind,execution:first.metadata.execution,trigger:first.metadata.trigger,
           estimated_tokens,reservation_id:reservation?.reservation_id??'',lease_until,tasks:tasks.map(task=>this._get(task.id)),
-          model:{max_output_tokens:maxOutput,max_steps:p.budget?.max_steps??8}},lease_token}
+          model:{max_steps:p.budget?.max_steps??8}},lease_token}
       }
       if(denied)return {reason:denied.reason,next_eligible_at:denied.not_before??(denied.reason==='budget'?shanghaiTime(this._now()).midnight+86400000:null)}
       const gates=queued.map(task=>this._gate(task,state,p,gateOptions)).filter(row=>row.reason!=='ready')
@@ -542,10 +600,17 @@ export class NativeActivity {
       return {dispatched:true,batch_id:batch.id,platform:batch.platform,status:'unknown',reason:'活动租约已结束，保留原状态，不自动重放'}
     }
   }
-  status(){
-    const now=this._now(),p=this._policy(),state=this._state(),budget=this.budget.status(),tasks=this._list()
+  status({recent_limit}={}){
+    if(recent_limit===undefined)return this._status()
+    integer(recent_limit,'近期活动数量',1,1000)
+    return this.store.readSnapshot(()=>this._status(recent_limit))
+  }
+  _status(recent_limit){
+    const now=this._now(),p=this._policy(),state=this._state(),budget=this.budget.status()
+    const recent=recent_limit===undefined?null:this.store.db.prepare(SELECT+' WHERE '+PREFIX+' ORDER BY updated_at DESC,created_at,id LIMIT ?').all(recent_limit).map(row=>project(row,{internal:true}))
+    const tasks=this._list(recent?LIVE_STATUS:undefined)
     const gateOptions={model_gate_cache:new Map()}
-    const events=tasks.map(task=>{
+    const describe=task=>{
       let gate
       if(task.status==='queued')gate=this._gate(task,state,p,gateOptions)
       else if(task.status==='blocked')gate={reason:'platform_blocked',next_eligible_at:this._block(state,task.platform)?.until??null}
@@ -553,17 +618,25 @@ export class NativeActivity {
       else gate={reason:task.status,next_eligible_at:null}
       if(gate.reason==='ready'&&task.metadata.execution==='model'){
         const wakeLimit=task.metadata.trigger==='autonomous'&&budget.autonomous_wakes>=budget.daily_wake_limit
-        const tokenLimit=task.metadata.trigger!=='manual'&&this.token_budget_exempt?.(task)!==true&&budget.tokens+budget.reserved_tokens+task.metadata.estimated_tokens>budget.daily_token_limit
-        if(wakeLimit||tokenLimit)gate={reason:'budget',next_eligible_at:shanghaiTime(now).midnight+86400000}
+        if(wakeLimit)gate={reason:'budget',next_eligible_at:shanghaiTime(now).midnight+86400000}
       }
       const display_status=gate.reason==='platform_blocked'?'blocked':ACTIVE.includes(task.status)?'running':task.status
       return {id:task.id,platform:task.platform,kind:task.kind,status:task.status,display_status,execution:task.metadata.execution,trigger:task.metadata.trigger,created_at:task.created_at,updated_at:task.updated_at,not_before:task.not_before,batch_id:task.metadata.batch_id??'',...(task.target.round_limits?{round_limits:{...task.target.round_limits}}:{}),reason:task.metadata.last_error||gate.reason,next_eligible_at:gate.next_eligible_at}
-    })
+    }
+    const events=tasks.map(describe)
     const counters={queued:0,running:0,blocked:0,draft:0,unknown:0,completed:0}
     for(const task of events)if(Object.hasOwn(counters,task.display_status))counters[task.display_status]++
+    let displayed=events,total_tasks
+    if(recent){
+      const totals=this.store.db.prepare('SELECT status,COUNT(*) n FROM actions WHERE '+PREFIX+' GROUP BY status').all()
+      total_tasks=totals.reduce((total,row)=>total+row.n,0)
+      for(const {status,n} of totals)if(!LIVE_STATUS.includes(status)&&Object.hasOwn(counters,status))counters[status]=n
+      const live=new Map(events.map(event=>[event.id,event]))
+      displayed=recent.map(task=>live.get(task.id)??describe(task))
+    }
     const active=tasks.filter(task=>ACTIVE.includes(task.status)),concurrency={model_limit:p.batching?.max_concurrent??1,model_limit_per_platform:p.batching?.max_per_platform??1,publication_limit_per_platform:1,
       platforms:Object.fromEntries(PLATFORMS.map(platform=>[platform,{models:new Set(active.filter(task=>task.platform===platform&&task.metadata.execution==='model').map(task=>task.metadata.batch_id||task.id)).size,publications:active.filter(task=>task.platform===platform&&task.metadata.execution==='publication').length}]))}
     return {enabled:p.enabled===true,now,phase:valleyDecision(now,p),budget,...(this.money?{money_budget:this.money.status()}:{}),concurrency,counters,blocks:state.value.blocks.filter(row=>row.until===null||row.until===undefined||row.until>now),idle:state.value.idle,
-      next_eligible_at:events.map(row=>row.next_eligible_at).filter(Number.isSafeInteger).sort((a,b)=>a-b)[0]??null,tasks:events}
+      next_eligible_at:events.map(row=>row.next_eligible_at).filter(Number.isSafeInteger).sort((a,b)=>a-b)[0]??null,tasks:displayed,...(recent?{total_tasks}:{})}
   }
 }

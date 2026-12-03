@@ -41,6 +41,19 @@ export function migrateNativeHomeWorkspace(store){
     }
   })
 }
+
+export function migrateNativeMediaPreference(store){
+  return store.transaction(()=>{
+    const settings=store.getDocument('settings')
+    if(!settings||settings.value.expression?.media_preference!==undefined)return
+    const main=store.listPersonaProfiles().find(row=>row.platform==='main')
+    const legacy=main?.traits.image_bias
+    if(legacy===undefined)return
+    const media_preference=Math.max(1,Math.round(legacy))
+    const value={...settings.value,expression:{...settings.value.expression,media_preference}}
+    store.putDocument({id:settings.id,type:settings.type,expected_revision:settings.revision,value})
+  })
+}
 const profile=platform=>({id:'persona-'+platform,platform,follow_main:false,...(platform!=='main'?{main_profile_id:'persona-main'}:{}),name:'',self_ref:'',owner_address:'',body_md:'',
   traits:{},voice:{samples:[],quirks:[],particles:[],patterns:[]}})
 export function nativeDefaultDocuments({owner_entity_id}={}){
@@ -61,15 +74,14 @@ export function nativeDefaultDocuments({owner_entity_id}={}){
     make('learning-loop','learning_loop',structuredClone(LEARNING_LOOP_DEFAULTS)),make('learning-loop-state','learning_loop_state',freshLearningLoopState(0)),
     make('qq','platform_settings',{platform:'qq',enabled:false,account_entity_id:'account-qq',qq:{
       transport:{mode:'reverse',url:'ws://127.0.0.1:3001',host:'127.0.0.1',port:8643,reconnect_max_attempts:100},
-      access:{admin_uids:[],dm_policy:'disabled',allowed_private_uids:[],group_policy:'disabled',allowed_group_uids:[],require_mention:true,ignore_self:true,allow_all_users:false,restricted_member_prefix:true},
-      conversation:{new_message_policy:'queue',auto_steer_policy:'admin',rate_limit_per_minute:30,interim_messages:true,send_error_notice:true,agent_preset_id:'',workspace_id:NATIVE_WORKSPACE_IDS.qq,unknown_command:'intercept',interim_recall:true,interim_recall_ms:90000,deferred_timeout_ms:600000,chat_idle_evict_days:7},
-      media:{text_image_threshold:150,stt_enabled:true,stt_model:'small',asset_collection_id:'qq-media',temp_ttl_hours:6,outbound_image_max_bytes:8388608,inbound_image_max_px:2048,max_voice_bytes:15728640,max_file_bytes:20971520,inbound_file_max_bytes:20971520,allow_private_hosts:false,stt_engine:'auto',stt_args:[],stt_timeout_ms:60000,card_footer:'欧鲸鲸',font_files:[],font_families:[]},
-      moderation:{enabled:false,allowed_group_uids:[],allow_local_owner:false,default_duration_seconds:600,nickname_fuzzy_match:true,max_duration_seconds:2592000,command_ttl_ms:120000},
+      access:{dm_policy:'disabled',allowed_private_uids:[],group_policy:'disabled',allowed_group_uids:[],require_mention:true,ignore_self:true,allow_all_users:false,restricted_member_prefix:true},
+      conversation:{new_message_policy:'queue',auto_steer_policy:'admin',rate_limit_per_minute:30,interim_messages:true,split_final_reply:false,send_error_notice:true,agent_preset_id:'',workspace_id:NATIVE_WORKSPACE_IDS.qq,unknown_command:'intercept',interim_recall:true,interim_recall_ms:90000,deferred_timeout_ms:600000,chat_idle_evict_days:7},
+      media:{stt_enabled:true,stt_model:'small',asset_collection_id:'qq-media',temp_ttl_hours:6,outbound_image_max_bytes:8388608,inbound_image_max_px:2048,max_voice_bytes:15728640,max_file_bytes:20971520,inbound_file_max_bytes:20971520,allow_private_hosts:false,stt_engine:'auto',stt_args:[],stt_timeout_ms:60000,card_footer:'欧鲸鲸',font_files:[],font_families:[]},
       writes:{per_minute:20,per_day:500},diagnostics:{log_level:'info',trace_enabled:false,action_audit_enabled:true,sensitive_patterns:[],trace_level:'debug',record_inbound:false,inbox_redact:false},dedup_window_seconds:300}}),
     make('bilibili','platform_settings',{platform:'bilibili',enabled:false,account_entity_id:'account-bilibili',bilibili:{limits:{read_per_round:5,reply_per_round:3},interaction:{reply_to_comments:true,comment_sample_size:6},preferences:{like:[],dislike:[],keywords:[]},permissions:{comment:false,dynamic:false,mood_context:true,stickers:true,direct_message:false,live_danmaku:false},
       sharing:{enabled:false,via:'qq',min_score:13,silent_after_days:3,ai_comment_guard:false,ai_threshold:30,daily_limit:3,qq_document_id:'qq',private_recipient_uid:'',group_recipient_uid:''},transcription:{enabled:false,model:'small'},risk:{min_gap_ms:1200,read_hourly:100,read_daily:500,write_hourly:10,write_daily:30,reply_daily:30,write_gap_ms:60000,dm_gap_ms:60000},diary:{enabled:true,push_enabled:false},notification:{channel:'none',template:''},session:{rotation_days:3,persona_once_per_session:true},inbox_document_id:'bilibili-inbox'}}),
     make('bilibili-inbox','inbox',{platform:'bilibili',enabled:false,channels:[],poll_interval_ms:180000,scope:'both',all_day:true,once_per_person:false,mention_summary:true,room_uid:'',live_scope:'owner',dm_scope:'owner',dm_allowed_uids:[],dm_seed_on_start:true,live_ignore_uids:[],live_seed_on_start:true}),
-    make('tieba','platform_settings',{platform:'tieba',enabled:false,account_entity_id:'account-tieba',tieba:{bars:[],proactive_post_bars:[],keywords:[],permissions:{sign:false,follow:false,sign_all_followed:false,reply:false,answer_questions:true,sub_reply:false,new_thread:false,images:false,experimental_image_post:false,direct_message:false},inbox:{enabled:false,poll_interval_ms:180000,seed_on_start:true,allow_legacy_auth:false,daily_limit:30,gap_ms:60000},comment_inbox:{enabled:false,poll_interval_ms:60000,seed_on_start:true,max_pages:10},limits:{read_per_round:5,reply_per_round:1,reply_per_day:5,sub_reply_per_round:1,sub_reply_per_day:3,new_thread_per_day:1,image_per_day:10,reply_gap_ms:30000},requests:{gap_ms:1200,breaker_ms:1800000,dedupe_days:7},learning:{persona_evolution_enabled:false,hot_only:true,bar_style_enabled:false},diary:{enabled:true,private_enabled:true},expression:{tone_gate_enabled:true,mention_name:'',mention_uid:'',mention_every_reply:false}}}),
+    make('tieba','platform_settings',{platform:'tieba',enabled:false,account_entity_id:'account-tieba',tieba:{bars:[],proactive_post_bars:[],reply_each_read_bars:[],keywords:[],permissions:{sign:false,follow:false,sign_all_followed:false,reply:false,answer_questions:true,sub_reply:false,new_thread:false,images:false,experimental_image_post:false,direct_message:false},inbox:{enabled:false,poll_interval_ms:180000,seed_on_start:true,allow_legacy_auth:false,daily_limit:30,gap_ms:60000},comment_inbox:{enabled:false,poll_interval_ms:60000,seed_on_start:true,max_pages:10},limits:{read_per_round:5,reply_per_round:1,reply_per_day:5,sub_reply_per_round:1,sub_reply_per_day:3,new_thread_per_day:1,image_per_day:10,reply_gap_ms:30000},requests:{gap_ms:1200,breaker_ms:1800000,dedupe_days:7},learning:{hot_only:true,bar_style_enabled:false},diary:{enabled:true,private_enabled:true},expression:{mention_name:'',mention_uid:'',mention_every_reply:false}}}),
     ...['qq','bilibili','tieba'].map(platform=>make('platform-state-'+platform,'platform_state',{platform,paused_until:null,verification_required:false,verification_reason:''})),
     make('style-library-tieba','tieba_style_library',{platform:'tieba',historical:false,bars:[]}),make('bar-styles-tieba','tieba_bar_styles',{platform:'tieba',historical:false,bars:[]}),
     nativeHomeWorkspaceBinding(),

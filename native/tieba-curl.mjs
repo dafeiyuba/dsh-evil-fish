@@ -2,6 +2,7 @@
 import {spawn} from 'node:child_process'
 
 const HOSTS=new Set(['tieba.baidu.com','tiebac.baidu.com'])
+const APP_BAWU_PATHS=new Set(['commitprison','delthread','delpost','committop','commitgood','moveTabThread'].map(path=>'/c/c/bawu/'+path))
 const HEADERS=new Set(['user-agent','accept-language','referer','cookie','x_bd_data_type','content-type','origin','x-requested-with'])
 const HEADER_LIMIT=128*1024,BODY_LIMIT=32*1024*1024
 const failure=(code='tieba_transport_failed')=>Object.assign(new Error({tieba_transport_invalid_input:'贴吧受控传输参数无效',tieba_transport_aborted:'贴吧受控传输已取消',tieba_transport_spawn_failed:'贴吧本机传输程序尚未就绪',tieba_transport_not_started:'贴吧网络开始检查未通过，未发送请求',tieba_transport_size_limit:'贴吧传输内容超过容量限制',tieba_transport_response_invalid:'贴吧响应状态或响应头无法核验'}[code]??'贴吧受控传输未完成；未自动重试'),{name:'TiebaCurlTransportError',code})
@@ -15,7 +16,7 @@ function officialUrl(input){
   for(const[key,value]of url.searchParams)if(/bduss|stoken|cookie|tbs|password|passwd|access_token|csrf|authorization|credential|secret/i.test(key)||/(?:bduss|stoken|cookie|tbs|password|passwd|access_token|csrf|authorization)\s*[:=]/i.test(value))throw failure('tieba_transport_invalid_input')
   return url
 }
-function requestHeaders(input,url){
+function requestHeaders(input,url,method){
   if(input===undefined)return new Map()
   let entries
   if(input instanceof Headers)entries=[...input.entries()]
@@ -26,7 +27,8 @@ function requestHeaders(input,url){
   for(const row of entries){
     if(!Array.isArray(row)||row.length!==2||typeof row[0]!=='string'||typeof row[1]!=='string')throw failure('tieba_transport_invalid_input')
     const name=row[0].toLowerCase(),value=row[1]
-    if(!HEADERS.has(name)||headers.has(name)||/[^\x20-\x7e]/.test(value)||value.length>262144||name==='cookie'&&url.hostname!=='tieba.baidu.com')throw failure('tieba_transport_invalid_input')
+    const cookieAllowed=url.hostname==='tieba.baidu.com'||url.hostname==='tiebac.baidu.com'&&method==='POST'&&!url.search&&APP_BAWU_PATHS.has(url.pathname)
+    if(!HEADERS.has(name)||headers.has(name)||/[^\x20-\x7e]/.test(value)||value.length>262144||name==='cookie'&&!cookieAllowed)throw failure('tieba_transport_invalid_input')
     if(name==='referer')officialUrl(value)
     if(name==='origin'){const origin=officialUrl(value);if(origin.origin!==value||origin.pathname!=='/'||origin.search)throw failure('tieba_transport_invalid_input')}
     bytes+=Buffer.byteLength(name+value);if(bytes>512*1024)throw failure('tieba_transport_size_limit')
@@ -72,7 +74,7 @@ export function createTiebaCurlFetcher({binary='/usr/bin/curl',spawn_impl=spawn,
     const url=officialUrl(input),method=options.method??'GET',signal=options.signal,mark=options.mark_network_started
     if(!['GET','POST'].includes(method)||options.redirect!==undefined&&options.redirect!=='error'||mark!==undefined&&typeof mark!=='function'||signal!==undefined&&!(signal instanceof AbortSignal))throw failure('tieba_transport_invalid_input')
     if(signal?.aborted)throw failure('tieba_transport_aborted')
-    let headers,body;try{headers=requestHeaders(options.headers,url);body=await bodyBytes(options.body,headers,method,url.href)}catch(error){throw failure(['tieba_transport_invalid_input','tieba_transport_size_limit'].includes(error?.code)?error.code:'tieba_transport_invalid_input')}
+    let headers,body;try{headers=requestHeaders(options.headers,url,method);body=await bodyBytes(options.body,headers,method,url.href)}catch(error){throw failure(['tieba_transport_invalid_input','tieba_transport_size_limit'].includes(error?.code)?error.code:'tieba_transport_invalid_input')}
     if(signal?.aborted)throw failure('tieba_transport_aborted')
     const lines=['silent','show-error','globoff','compressed','no-location','proto = "=https"','proto-redir = "=https"','max-redirs = "0"','connect-timeout = "10"','max-time = "30"','dump-header = "/dev/fd/4"','output = "-"','request = '+quote(method),'url = '+quote(url.href)]
     for(const[name,value]of headers)lines.push('header = '+quote(name+': '+value))

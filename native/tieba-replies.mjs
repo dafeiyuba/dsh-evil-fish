@@ -4,10 +4,11 @@ import {NativeMemory} from './memory.mjs'
 import {TiebaError,tiebaId,pbFields,pbInt,pbBytes,pbString,encodeSubRequest,encodePageRequest,parseSubPage,parsePostPage,parseTiebaContent} from './tieba-http.mjs'
 import {parseTiebaReadText} from './tieba-content.mjs'
 import {redactText} from './memory-rules.mjs'
-import {publicSourceContext,explicitSourceReplyUid} from './source-context.mjs'
+import {accountSourceUid,publicSourceContext,explicitSourceReplyUid} from './source-context.mjs'
 import {tiebaBarRepliesIgnored,tiebaReplyPaused,tiebaThreadReplyPaused} from './tieba-target.mjs'
 import {packTiebaIncomingImageContext} from './tieba-vision.mjs'
-import {lowInformationTiebaReply,tiebaContextRecord,tiebaMentionLabels,publicTiebaPeerContext,tiebaReplyContextLimits,verifiedTiebaSelfRecipient} from './tieba-incoming.mjs'
+import {lowInformationTiebaReply,tiebaContextRecord,tiebaMentionLabels,tiebaReplyContextLimits,verifiedTiebaSelfRecipient,TIEBA_INCOMING_CONTEXT_CHARS} from './tieba-incoming.mjs'
+import {recordNativeReplyFeedback} from './reply-feedback.mjs'
 
 const hash=value=>createHash('sha256').update(value).digest('hex')
 const str=bytes=>{try{return new TextDecoder('utf-8',{fatal:true}).decode(bytes)}catch{throw new TiebaError('回复通知文字编码无法核验','invalid_response')}}
@@ -38,7 +39,34 @@ export class NativeTiebaReplies{
   accountKey(){const s=this.service._settings().value;return hash(s.account_entity_id??s.credential_ref??'unbound')}
   state(){const key=this.accountKey(),id='tieba-replies-state-'+key,doc=this.store.getDocument(id);return {id,revision:doc?.revision??0,value:doc?.value??{platform:'tieba',account_key:key,baseline:false,watermark_at:0,seen_ids:[],last_poll_at:null}}}
   async readPage(page,cred){const s=this.service,r=await s._pb('/c/u/feed/replyme?cmd=303007',encodeReplyNotifications({page,bduss:cred.bduss}),cred),data=s._readPageEnvelope(r.bytes,parseReplyNotifications);if(data.page!==page)throw new TiebaError('官方回复通知页码没有前进','invalid_response');return data}
-  async resolve(row,cred,{self_uid}={}){
+  async refreshIncomingBatch(batch){
+    const self_uid=accountSourceUid(this.store,'tieba',this.service._settings().value.account_entity_id)
+    const tasks=[]
+    let cred
+    for(const task of batch.tasks){
+      const target=task.target
+      let context;try{context=JSON.parse(task.metadata?.public_context??'null')}catch{}
+      const source=context?.source_context
+      if(!self_uid||!source||source.platform!=='tieba'||source.visibility!=='public'||source.account_self_uid!==self_uid||source.current_speaker_uid!==target.actor_uid||target.channel!=='comment'||context.thread_context?.thread_id===target.thread_id||!task.source_evidence_id){tasks.push(task);continue}
+      const evidence=this.store.db.prepare("SELECT actor_uid,conversation_id,source_message_id,text FROM evidence WHERE id=? AND platform='tieba' AND direction='in' AND visibility='public'").get(task.source_evidence_id)
+      if(!evidence||evidence.actor_uid!==target.actor_uid||evidence.conversation_id!==target.conversation_id||evidence.source_message_id!=='reply:'+target.source_message_id||evidence.text!==task.body){tasks.push(task);continue}
+      try{
+        const quote=context.quoted_context?.records?.find(record=>record.source_id!==target.post_id&&['server_read','confirmed_local_receipt'].includes(record.verification))
+        cred??=await this.service._credential()
+        const read=await this.resolve({bar:target.bar,thread_id:target.thread_id,reply_id:target.source_message_id,actor:{uid:target.actor_uid,name:context.speaker?.name??''},is_sub_reply:!!target.sub_reply_id,text:task.body,quote_post_id:quote?.source_id,quote_author:{uid:quote?.author_uid}},cred,{self_uid})
+        if(read.target.post_id!==target.post_id||read.target.sub_reply_id!==target.sub_reply_id||read.text!==task.body){tasks.push(task);continue}
+        const {public_image_sources,thread_context,quoted_context,nearby_context,source_context,mention_labels,speaker}=read
+        const fresh={source_context,speaker,thread_context,quoted_context,nearby_context,mention_labels,...(context.notification_kind?{notification_kind:context.notification_kind}:{})}
+        tasks.push({...task,metadata:{...task.metadata,public_context:packTiebaIncomingImageContext(fresh,public_image_sources,TIEBA_INCOMING_CONTEXT_CHARS)}})
+      }catch(error){
+        this.service._assertRun()
+        if(['verification_required','risk_pause','authentication_required','account_changed'].includes(error.code))throw error
+        tasks.push(task)
+      }
+    }
+    return {...batch,tasks}
+  }
+  async resolve(row,cred,{self_uid,readTopic=true}={}){
     const s=this.service,target={bar:row.bar,thread_id:row.thread_id,post_id:row.reply_id},children=[];let current=null
     if(!row.bar||row.actor.uid==='0'||!row.text.trim())throw new TiebaError('回复通知缺少真实作者、吧名或正文','target_not_resolved')
     if(row.is_sub_reply){
@@ -61,12 +89,19 @@ export class NativeTiebaReplies{
     s._rememberLocations('post',row.thread_id,[found],'post_id',page.page.current_page)
     current??=found
     const mentions=(current.mention_uids??[]).map(uid).filter(Boolean),explicitRecipient=explicitSourceReplyUid(current),parent_author_uid=row.is_sub_reply?found.author_uid:'',quoteId=uid(row.quote_post_id),quoteUid=uid(row.quote_author?.uid),selfMention=!!self_uid&&mentions.includes(self_uid)
-    let topic=page.posts.find(post=>post.floor===1)
-    if(!row.is_sub_reply&&self_uid&&!explicitRecipient&&!selfMention&&!topic)topic=(await s._postPage(row.thread_id,1,cred)).posts.find(post=>post.floor===1)
+    const rootOf=posts=>{const roots=posts.filter(post=>post.floor===1);return roots.length===1?roots[0]:undefined}
+    let topic=rootOf(page.posts),threadTitle=page.thread_id===row.thread_id?safe(page.thread_title,200).toWellFormed():''
+    const needsTopic=!row.is_sub_reply&&self_uid&&!explicitRecipient&&!selfMention
+    if(!topic&&(readTopic||needsTopic))try{
+      const rootPage=await s._postPage(row.thread_id,1,cred)
+      if(rootPage.thread_id&&rootPage.thread_id!==row.thread_id)throw new TiebaError('主题页与来信帖子不一致','target_not_resolved')
+      topic=rootOf(rootPage.posts)
+      if(rootPage.thread_id===row.thread_id)threadTitle=safe(rootPage.thread_title,200).toWellFormed()||threadTitle
+    }catch(error){s._assertRun?.();if(needsTopic)throw error}
     const topic_author_uid=topic?.author_uid??'',text=safe(current.text)||row.text,records=[],currentAt=current.source_at??0,currentId=BigInt(row.reply_id)
     const earlier=(at,id)=>Number.isSafeInteger(at)&&at>0&&Number.isSafeInteger(currentAt)&&currentAt>0&&/^[1-9]\d*$/.test(id??'')&&(at<currentAt||at===currentAt&&BigInt(id)<currentId)
-    const contextRecord=(candidate,max_chars=360)=>{
-      const record=tiebaContextRecord(candidate,{self_uid,topic_author_uid,max_chars});if(!record||record.author_uid!==self_uid||record.reply_to_uid)return record
+    const contextRecord=(candidate,max_chars=360,isChild=false,allow_empty=false)=>{
+      const record=tiebaContextRecord(candidate,{self_uid,topic_author_uid,thread_id:row.thread_id,parent_post_id:isChild?target.post_id:'',max_chars,allow_empty});if(!record||record.author_uid!==self_uid||record.reply_to_uid)return record
       const reply_to_uid=verifiedTiebaSelfRecipient(this.store,{source_id:record.source_id,self_uid,thread_id:row.thread_id,parent_post_id:target.post_id})
       return reply_to_uid?{...record,reply_to_uid,recipient_verification:'confirmed_local_receipt'}:record
     }
@@ -81,21 +116,44 @@ export class NativeTiebaReplies{
       const prior=this.store.db.prepare("SELECT body,body_digest,target_json,receipt_json FROM actions WHERE platform='tieba' AND kind='tieba.reply' AND status='confirmed' AND json_extract(receipt_json,'$.server_id')=? LIMIT 2").all(quoteId),stored=prior.length===1?prior[0]:null,receipt=stored?JSON.parse(stored.receipt_json):null,read=receipt?.readback,location=stored?JSON.parse(stored.target_json):null
       if(stored&&receipt.source==='server_receipt'&&receipt.accepted===true&&receipt.rejected!==true&&(receipt.code===undefined||receipt.code===0)&&read?.author_uid===self_uid&&read.post_id===quoteId&&read.thread_id===row.thread_id&&read.parent_post_id===target.post_id&&location.thread_id===row.thread_id&&location.post_id===target.post_id&&read.body_sha256===stored.body_digest&&hash(stored.body)===stored.body_digest&&earlier(read.source_at,quoteId)){quote={post_id:quoteId,author_uid:self_uid,text:stored.body,source_at:read.source_at};quoteVerification='confirmed_local_receipt'}
     }
-    const quoteRecord=contextRecord(quote)
+    const quoteRecord=contextRecord(quote,640,row.is_sub_reply)
     if(quoteRecord)records.push({...quoteRecord,verification:quoteVerification})
+    const feedbackEligible=row.is_sub_reply&&self_uid&&(!explicitRecipient||explicitRecipient===self_uid)&&
+      mentions.every(mentioned=>mentioned===self_uid)&&(!/@\S/.test(text)||selfMention)
+    let feedbackParent=feedbackEligible&&quoteRecord?.author_uid===self_uid?{message_id:quoteRecord.source_id,author_uid:self_uid}:null
+    if(feedbackEligible&&!feedbackParent&&found.author_uid===self_uid&&found.floor>1&&earlier(found.source_at,found.post_id)&&
+      (!quoteId||quoteId===found.post_id)&&(!quoteUid||quoteUid===self_uid)&&topic_author_uid===row.actor.uid&&
+      page.posts.filter(post=>post.floor===1).length===1){
+      // The already-read page supplies the topic author when it includes the first floor.
+      feedbackParent={message_id:found.post_id,author_uid:self_uid,topic_author_uid}
+    }
     const reply_to_uid=explicitRecipient||quote?.author_uid||'',recipient_verification=explicitRecipient?'explicit_reply_uid':quote?(row.is_sub_reply?'verified_sub_reply_quote':'verified_post_quote'):selfMention?'structured_mention_uid':'none'
     const notification_relation=self_uid&&row.is_sub_reply&&parent_author_uid===self_uid?'own_parent':self_uid&&!row.is_sub_reply&&topic_author_uid===self_uid?'own_topic':'none'
     const addressed=!!self_uid&&(reply_to_uid?reply_to_uid===self_uid:selfMention),thirdParty=!addressed&&!selfMention&&(!!reply_to_uid||mentions.length>0||(!row.is_sub_reply&&!!topic_author_uid&&topic_author_uid!==self_uid))
     const source_context={...publicSourceContext({platform:'tieba',source_kind:row.is_sub_reply?'comment_reply':'topic_comment',self_uid,topic_author_uid,author_uid:row.actor.uid,parent_author_uid,reply_to_uid,mentioned_uids:mentions,text}),addressed_to_self:addressed,address_kind:addressed?'account_self':thirdParty?'third_party':'unknown',recipient_verification,notification_relation}
     const mention_labels=tiebaMentionLabels(current,source_context.mentioned_uids,self_uid)
-    const seen=new Set([row.reply_id,...records.map(record=>record.source_id)])
+    const topicRecord=contextRecord(topic,1200,false,true)
+    const topicVerified=topicRecord&&topicRecord.source_id!==row.reply_id&&
+      (!Number.isSafeInteger(topic.source_at)||topic.source_at<=0||earlier(topic.source_at,topic.post_id))
+    const thread_context=threadTitle||topicVerified?{thread_id:row.thread_id,...(threadTitle?{title:threadTitle,title_source:'server_read'}:{}),...(topicVerified?{topic:topicRecord}:{})}:null
+    const seen=new Set([row.reply_id,thread_context?.topic?.source_id,...records.map(record=>record.source_id)])
     const {nearby_reply_limit}=tiebaReplyContextLimits(this.store)
-    const nearby=nearby_reply_limit===0?[]:children.filter(item=>earlier(item.source_at,item.post_id))
+    const nearby=nearby_reply_limit===0?[]:(row.is_sub_reply?children:page.posts).filter(item=>earlier(item.source_at,item.post_id))
       .sort((a,b)=>a.source_at-b.source_at||(BigInt(a.post_id)<BigInt(b.post_id)?-1:BigInt(a.post_id)>BigInt(b.post_id)?1:0))
-      .filter(item=>{if(seen.has(item.post_id))return false;seen.add(item.post_id);return true}).slice(-nearby_reply_limit).map(item=>contextRecord(item,200)).filter(Boolean)
+      .filter(item=>{if(seen.has(item.post_id))return false;seen.add(item.post_id);return true}).slice(-nearby_reply_limit).map(item=>contextRecord(item,260,row.is_sub_reply)).filter(Boolean)
     const public_image_sources=s.imageSources?.(current,{thread_id:row.thread_id,...(row.is_sub_reply?{post_id:target.post_id}:{})})??[]
     if(public_image_sources.some(source=>source.source_message_id!==row.reply_id||source.author_uid!==row.actor.uid))throw new TiebaError('图片原楼ID或作者与已核验通知不一致','target_not_resolved')
-    return {target,text,source_context,mention_labels,speaker:{uid:row.actor.uid,name:row.actor.name,role:'counterpart'},quoted_context:{records:records.slice(0,2),authority:'quoted_public_source'},nearby_context:{records:nearby,authority:'public_same_floor'},public_image_sources}
+    const addImages=(candidate,record,source_role,post_id)=>{
+      if(!record||public_image_sources.some(source=>source.source_message_id===record.source_id))return
+      for(const source of s.imageSources?.(candidate,{thread_id:row.thread_id,...(post_id?{post_id}:{})})??[]){
+        if(source.source_message_id!==record.source_id||source.author_uid!==record.author_uid)throw new TiebaError('上下文附图与已核验楼层不符','target_not_resolved')
+        public_image_sources.push({...source,source_role})
+      }
+    }
+    if(row.is_sub_reply&&records.includes(containerRecord))addImages(container,containerRecord,'parent')
+    if(quoteVerification==='server_read')addImages(quote,quoteRecord,'quote',row.is_sub_reply?target.post_id:'')
+    if(topicVerified)addImages(topic,topicRecord,'topic')
+    return {target,text,source_context,mention_labels,speaker:{uid:row.actor.uid,name:row.actor.name,role:'counterpart'},thread_context,quoted_context:{records:records.slice(0,2),authority:'quoted_public_source'},nearby_context:{records:nearby,authority:row.is_sub_reply?'public_same_floor':'public_same_thread'},public_image_sources,feedbackParent}
   }
   existing(row){return this.store.db.prepare("SELECT id,status FROM actions WHERE platform='tieba' AND kind='tieba.reply' AND status IN ('confirmed','queued','leased','submitting','submitted','unknown') AND json_extract(target_json,'$.thread_id')=? AND (json_extract(target_json,'$.sub_reply_id')=? OR (json_extract(target_json,'$.post_id')=? AND json_extract(target_json,'$.sub_reply_id') IS NULL)) LIMIT 1").get(row.thread_id,row.reply_id,row.reply_id)}
   async poll({force=false}={}){if(this.flight)return this.flight;const work=this._poll({force});this.flight=work;try{const result=await work;this.health={...result,checked_at:this.service._now()};return result}catch(error){this.health={polled:false,queued:0,unresolved:1,reason:typeof error.code==='string'?error.code:'check_failed',checked_at:this.service._now(),model_calls:0};throw error}finally{this.flight=null}}
@@ -127,21 +185,21 @@ export class NativeTiebaReplies{
             seen.add(row.reply_id);filtered_low_information++;continue
           }
         }
-        const {target,source_context,mention_labels,public_image_sources,speaker,quoted_context,nearby_context,text= row.text}=await this.resolve(row,cred,{self_uid:account.uid}),conversation_id='thread:'+row.thread_id+':'+target.post_id
+        const {target,source_context,mention_labels,public_image_sources,speaker,thread_context,quoted_context,nearby_context,feedbackParent,text= row.text}=await this.resolve(row,cred,{self_uid:account.uid}),conversation_id='thread:'+row.thread_id+':'+target.post_id
         s._assertRun?.()
         if(tiebaBarRepliesIgnored(s._settings().config,target.bar)){seen.add(row.reply_id);already_handled++;continue}
         if(tiebaThreadReplyPaused(s._settings().config,row.thread_id,s._now(),row.source_at,{unknown_source_blocks:true})||tiebaReplyPaused(s._settings().config,row.actor.uid,s._now(),row.source_at)||s.participation?.paused({platform:'tieba',actor_uid:row.actor.uid,conversation_id:'thread:'+row.thread_id+':'+target.post_id,source_at:row.source_at,source_message_id:row.reply_id})){seen.add(row.reply_id);already_handled++;continue}
         if(!source_context.addressed_to_self&&(source_context.address_kind==='third_party'||!source_context.mentioned_self&&!['own_parent','own_topic'].includes(source_context.notification_relation))){seen.add(row.reply_id);already_handled++;continue}
+        if(feedbackParent&&this.accountKey()===state.value.account_key&&s._settings().value.credential_ref===cred.secret_ref)try{recordNativeReplyFeedback(this.store,{platform:'tieba',self_uid:account.uid,actor_uid:row.actor.uid,parent_author_uid:feedbackParent.author_uid,
+          source_message_id:row.reply_id,parent_message_id:feedbackParent.message_id,source_at:row.source_at,conversation_id,text,
+          location:{thread_id:target.thread_id,post_id:target.post_id,topic_author_uid:feedbackParent.topic_author_uid}})}catch{/* Feedback never changes reply delivery. */}
         s._rememberForum?.(row.thread_id,row.bar)
         let evidence
         if(s.memoryRuntime?.ingestHumanMessage)evidence=await s.memoryRuntime.ingestHumanMessage({platform:'tieba',conversation_id,actor_uid:row.actor.uid,display_name:row.actor.name,text,source_message_id:'reply:'+row.reply_id,source_at:row.source_at,visibility:'public'})
         else{const prior=this.store.getPlatformIdentity('tieba',row.actor.uid),identity=this.store.upsertPlatformIdentity({namespace:'tieba',platform_uid:row.actor.uid,...(prior?{entity_id:prior.entity_id,role:prior.role}:{role:'person'}),display_name:row.actor.name});evidence=this.memory.recordEvidence({platform:'tieba',conversation_id,actor_uid:row.actor.uid,actor_entity_id:identity.entity_id,direction:'in',kind:'message',text,source_message_id:'reply:'+row.reply_id,source_at:row.source_at,source_type:'user',visibility:'public',source:{kind:'user',explicit:false,pipeline:'native-tieba-replies'}})}
         s._assertRun?.()
-        const peer_context=publicTiebaPeerContext(this.store,{actor_uid:row.actor.uid,self_uid:account.uid,conversation_id,exclude_evidence_id:evidence.id})
-        const publicContext={source_context,...(mention_labels?.length?{mention_labels}:{}),...(speaker?{speaker}:{}),...(quoted_context?{quoted_context}:{}),...(nearby_context?.records.length?{nearby_context}:{}),...(peer_context?{peer_context}:{})}
-        while(nearby_context?.records.length&&JSON.stringify(publicContext).length>3900)nearby_context.records.shift()
-        let packed=packTiebaIncomingImageContext(publicContext,public_image_sources)
-        while(nearby_context?.records.length&&JSON.parse(packed).public_images_omitted){nearby_context.records.shift();packed=packTiebaIncomingImageContext(publicContext,public_image_sources)}
+        const publicContext={source_context,...(mention_labels?.length?{mention_labels}:{}),...(speaker?{speaker}:{}),...(thread_context?{thread_context}:{}),...(quoted_context?{quoted_context}:{}),...(nearby_context?.records.length?{nearby_context}:{})}
+        const packed=packTiebaIncomingImageContext(publicContext,public_image_sources,TIEBA_INCOMING_CONTEXT_CHARS)
         const delivery=s.activity.enqueueIncoming({platform:'tieba',kind:'incoming',trigger:'incoming',human:true,heavy:false,idempotency_key:'tieba:replies:'+this.accountKey()+':'+row.reply_id,source_evidence_id:evidence.id,target:{...target,channel:'comment',conversation_id,actor_uid:row.actor.uid,source_message_id:row.reply_id},body:text},{public_context:packed})
         s._assertRun?.()
         if(!delivery.duplicate)queued++;seen.add(row.reply_id)

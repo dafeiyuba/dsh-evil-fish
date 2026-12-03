@@ -5,6 +5,7 @@ import {isPlainObject,validateDocument} from './contracts.mjs'
 import {redactText,visible} from './memory-rules.mjs'
 import {shanghaiTime} from '../policy.mjs'
 import {maskSpeechText} from './speech-core.mjs'
+import {excludedLearningBars,learningEvidenceExcluded,learningSourceExcluded} from './learning-source-policy.mjs'
 
 const hash=value=>createHash('sha256').update(value).digest('hex'),clone=value=>structuredClone(value)
 const PLATFORMS=['qq','tieba','bilibili','web','harness','system'],DEEP=new Set(['subtitle','thread','article','deep_read'])
@@ -44,6 +45,8 @@ export class NativeLearning{
     const ids=evidenceIds(input.evidence_ids),ref=normalizeNativeLearningRef(input.ref);if(!ref)return{ok:false,status:'missing_deep_read_evidence'}
     if(input.tags!==undefined&&(!Array.isArray(input.tags)||input.tags.length>20||input.tags.some(row=>typeof row!=='string')))throw new Error('兴趣标签格式无效')
     const proofs=ids.map(id=>this._evidence(id,context));if(proofs.some(proof=>!this._publicRead(proof)||proof.platform!==context.platform||normalizeNativeLearningRef(proof.ref)!==ref))return{ok:false,status:'missing_deep_read_evidence'}
+    const bars=excludedLearningBars(this.store)
+    if(proofs.some(proof=>learningSourceExcluded(this.store,proof,bars,{requireKnown:true})))return{ok:false,status:'learning_source_excluded'}
     const body=proofs.map(proof=>bodyOf(proof.text)).join('\n');if(proofs.reduce((n,row)=>n+row.text.length,0)<120||body.length<80)return{ok:false,status:'missing_deep_read_evidence'}
     const now=this._now(),day=shanghaiTime(now),key='learning:observe:'+hash(JSON.stringify([context.platform,ref,day.date]))
     return this.store.transaction(()=>{
@@ -71,7 +74,7 @@ export class NativeLearning{
     if(typeof context.task_id!=='string'||!context.task_id||context.task_id.length>240)throw new Error('反思需要宿主真实任务边界')
     const kind=input.kind??'reflection',content=clean(input.content,160),question=clean(input.question??'',100),ids=evidenceIds(input.evidence_ids)
     if(!['reflection','habit','phrase','experience'].includes(kind)||!content||IDENTITY_CHANGE.test(content+' '+question))throw new Error('学习只提出表达或行为尝试，不改变人格名称、身份或权限')
-    for(const id of ids){const proof=this._evidence(id,context);if(!this._publicRead(proof)||!this._registered(id))throw new Error('候选必须引用已登记深读的真实公开来源；预览和自己说的话不算')}
+    for(const id of ids){const proof=this._evidence(id,context);if(learningSourceExcluded(this.store,proof,undefined,{requireKnown:true}))throw new Error('此来源未开放学习');if(!this._publicRead(proof)||!this._registered(id))throw new Error('候选必须引用已登记深读的真实公开来源；预览和自己说的话不算')}
     const id='learning-proposal-'+hash(JSON.stringify([kind,content,question,ids])),key='learning:proposal:'+id
     return this.store.transaction(()=>{const prior=this.store.db.prepare('SELECT id FROM journal_events WHERE event_key=?').get(key);if(prior)return{ok:true,id,duplicate:true,status:'subjective_candidate'}
       const limit=Math.min(2,this._settings().value.max_reflections_per_task??2),count=this.store.db.prepare("SELECT COUNT(*) AS n FROM journal_events WHERE source_type='native_learning' AND json_extract(metadata_json,'$.subtype')='learning_proposal' AND json_extract(metadata_json,'$.task_id')=?").get(context.task_id).n
@@ -104,6 +107,7 @@ export class NativeLearning{
   }
   _replay(until_revision){
     const rows=this.store.db.prepare("SELECT rowid AS sequence,platform,source_at,CAST(metadata_json AS BLOB) AS bytes FROM journal_events WHERE event_type='learning' ORDER BY rowid").all();let value=blank(),start=0
+    const bars=excludedLearningBars(this.store),excluded=ids=>learningEvidenceExcluded(this.store,ids,bars)
     for(let i=0;i<rows.length;i++){const meta=JSON.parse(Buffer.from(rows[i].bytes).toString('utf8'));rows[i].meta=meta;if(until_revision===undefined&&meta.subtype==='learning_projection_snapshot'&&meta.state){try{validateDocument({type:'learning_state',value:meta.state});value=clone(meta.state);start=i+1}catch{throw new Error('学习快照契约无效，未覆盖现有资料')}}}
     const challenged=new Set(rows.filter(row=>row.meta?.subtype==='learning_feedback'&&row.meta.polarity!=='positive').map(row=>row.meta.target_id))
     for(const row of rows.slice(start)){
@@ -112,9 +116,9 @@ export class NativeLearning{
         // Source refreshes only extend the admissible evidence set. They are
         // not additional reading/interest events in either live or replayed
         // projections, including projection recovery after a missing row.
-        if(m.refresh_only===true)continue
+        if(m.refresh_only===true||row.platform==='tieba'&&excluded(m.evidence_ids??(m.evidence_id?[m.evidence_id]:[])))continue
         value.observations++;for(const label of m.topics??[]){const id='topic-'+hash(label).slice(0,24);let topic=value.topics.find(item=>item.id===id||item.label.normalize('NFKC').toLowerCase()===label);if(!topic){topic={id,label,score:0,reads:0,positive:0,negative:0,platform_counts:{},evidence_ids:[],last_seen_at:at};value.topics.push(topic)}topic.reads++;topic.score++;if(['qq','tieba','bilibili','web','harness'].includes(row.platform))topic.platform_counts[row.platform]=(topic.platform_counts[row.platform]??0)+1;topic.evidence_ids=[...new Set([...topic.evidence_ids,...(m.evidence_ids??(m.evidence_id?[m.evidence_id]:[]))])].slice(-2);topic.last_seen_at=Math.max(topic.last_seen_at,at)}
-      }else if(m.subtype==='learning_proposal'&&m.proposal){if(!value.suggestions.some(item=>item.id===m.proposal.id)){const proposal=clone(m.proposal);value.suggestions.push(proposal);if(proposal.question)value.questions.push({id:proposal.id,text:proposal.question,evidence_ids:proposal.evidence_ids,status:'open'})}value.revision=m.revision;value.versions.push({revision:value.revision,created_at:at,suggestion_ids:value.suggestions.slice(-128).filter(item=>item.status==='proposed').map(item=>item.id)})
+      }else if(m.subtype==='learning_proposal'&&m.proposal){if(!excluded(m.proposal.evidence_ids)&&!value.suggestions.some(item=>item.id===m.proposal.id)){const proposal=clone(m.proposal);value.suggestions.push(proposal);if(proposal.question)value.questions.push({id:proposal.id,text:proposal.question,evidence_ids:proposal.evidence_ids,status:'open'})}value.revision=m.revision;value.versions.push({revision:value.revision,created_at:at,suggestion_ids:value.suggestions.slice(-128).filter(item=>item.status==='proposed').map(item=>item.id)})
       }else if(m.subtype==='learning_feedback'){
         const topic=value.topics.find(item=>item.id===m.topic_key),item=value.suggestions.find(item=>item.id===m.target_id);if(topic){const positive=m.polarity==='positive';topic[positive?'positive':'negative']++;topic.score=Math.max(0,topic.score+(positive?1:-2))}if(item&&m.polarity!=='positive'){item.status='challenged';const question=value.questions.find(row=>row.id===item.id);if(question)question.status='needs_review'}
       }else if(m.subtype==='learning_rollback'){

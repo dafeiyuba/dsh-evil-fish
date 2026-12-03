@@ -4,7 +4,7 @@ const SOURCES=['status','ports','asset_counts','learning_flags','settings']
 const REQUIRED_PORTS=['sdk_hooks','native_tools','agent_registry']
 const OPTIONAL_PORTS=['image_attachments','admin_routes','admin_server','admin_connection_policy','resource_runner','transcriber','card_renderer']
 const COUNTS=['images','stickers','public_images','bar_samples','current_style_sources']
-const FLAGS=['enabled','loop_enabled','bar_style_enabled','persona_evolution_enabled','paused']
+const FLAGS=['enabled','loop_enabled','bar_style_enabled','paused']
 const PERMISSIONS=['sign','follow','sign_all_followed','reply','answer_questions','sub_reply','new_thread','images','experimental_image_post','direct_message']
 const time=value=>Number.isSafeInteger(value)&&value>=0
 const count=value=>Number.isSafeInteger(value)&&value>=0
@@ -49,7 +49,7 @@ export function buildTiebaDiagnostics(input){
   const resourceCounts=countsOf(assets,COUNTS)
   add('assets','已登记资源',Object.keys(resourceCounts).length?'ok':'unknown',resourceCounts)
   const learningFlags=boolFields(learning,FLAGS)
-  add('learning','学习与演化',learning.paused===true?'warning':learning.enabled===false?'disabled':learning.enabled===true?'ok':'unknown',learningFlags)
+  add('learning','学习',learning.paused===true?'warning':learning.enabled===false?'disabled':learning.enabled===true?'ok':'unknown',learningFlags)
   if(input.settings!==undefined){
     const permissions=boolFields(settings.permissions,PERMISSIONS),bars=Array.isArray(settings.bars)?settings.bars.filter(row=>typeof row==='string'||isPlainObject(row)).length:null
     add('configuration','平台配置','ok',{...(bars!==null?{configured_bars:bars}:{}),permissions,...(isPlainObject(settings.comment_inbox)?{comment_inbox:boolFields(settings.comment_inbox,['enabled','seed_on_start'])}:{}),...(isPlainObject(settings.inbox)?{private_inbox:boolFields(settings.inbox,['enabled','seed_on_start'])}:{})})

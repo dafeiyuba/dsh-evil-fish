@@ -64,16 +64,19 @@ export const PERSONA_VOICE = freeze(object({
   samples: array(string(2000), 100), quirks: array(string(500), 100), particles: array(string(120), 100), patterns: array(string(500), 100),
   sentence_len: choice('short','medium','long'), punctuation: choice('light','normal'),
 }))
+const personaAutoEdit=object({enabled:boolean,areas:array(choice('body','samples','habits','phrasing','traits'),5)})
 
 const settings = object({
   enabled: boolean, time_zone: string(80), default_persona_id: identifier,
   expression: object({ media_preference: integer(1,10) }),
+  persona_auto_edit:object({main:personaAutoEdit,qq:personaAutoEdit,bilibili:personaAutoEdit,tieba:personaAutoEdit}),
   school: object({interval_seconds: integer(60)}),
   activity_document_id: identifier, mood_document_id: identifier, speech_document_id: identifier, learning_document_id: identifier,
   platform_document_ids: object({ qq: identifier, tieba: identifier, bilibili: identifier }),
+  platform_chat_windows: array(choice('qq','tieba','bilibili'), 3),
   familiarity: object({ sharing: choice('platform','global'), score_version: string(80), max_people: integer(1,3),
     max_context_chars: integer(32,180), public_summary_enabled: boolean, measurement_ref: identifier }),
-  memory: object({ enabled: boolean, hit_limit: integer(0, 50), prompt_language: choice('zh','en'), max_injection_chars: integer(0, 32000),
+  memory: object({ enabled: boolean, visible_since:timestamp, hit_limit: integer(0, 50), prompt_language: choice('zh','en'), max_injection_chars: integer(0, 32000),
     consolidation_enabled: boolean, consolidation_batches_per_day: integer(0, 100), consolidation_source_limit: integer(1, 100),
     consolidation_max_chars: integer(96, 64000), backup_enabled: boolean, disabled_workspace_ids: array(string(512), 1000) }),
 }, ['enabled'])
@@ -94,7 +97,7 @@ const activity = object({
 }, ['enabled'])
 
 const activityState = object({
-  idle: object({ last_activity_at: timestamp, next_explore_at: timestamp, next_chat_at: timestamp, explore_cursor: integer(), chat_cursor: integer() }),
+  idle: object({ last_activity_at: timestamp, tieba_last_activity_at: timestamp, next_explore_at: timestamp, next_chat_at: timestamp, explore_cursor: integer(), tieba_explore_cursor:integer(), chat_cursor: integer() }),
   blocks: array(object({ platform, reason: string(2000), blocked_at: timestamp, until: nullable(timestamp) }, ['platform']), 20),
 }, [])
 
@@ -130,13 +133,14 @@ const hormoneState=object({version:choice(1),updated_at:timestamp,day:date,last_
 const qqSettings = object({
   // Accept retired settings from existing stores and backups.
   expression: object({ persona_source: choice('qq','tieba') }),
-  transport: object({ mode: choice('forward','reverse'), url: string(4096), host: string(512), port: integer(0, 65535), credential_ref: identifier,
+  transport: object({ provider: choice('onebot','official'), mode: choice('forward','reverse'), url: string(4096), host: string(512), port: integer(0, 65535), credential_ref: identifier, napcat_login_url: string(2048),
     connect_timeout_ms: integer(), reconnect_max_attempts: integer() }),
+  official: object({ app_id: string(24,{nonempty:true}), credential_ref: identifier, owner_uid: uid }, ['app_id','credential_ref']),
   access: object({ admin_uids: array(uid), dm_policy: choice('open','allowlist','disabled'), allowed_private_uids: array(uid),
     group_policy: choice('open','allowlist','disabled'), allowed_group_uids: array(uid), require_mention: boolean, ignore_self: boolean,
-    allow_all_users: boolean, restricted_member_prefix: boolean }),
+    allow_all_users: boolean, restricted_member_prefix: boolean, owner_group_tools: boolean }),
   conversation: object({ new_message_policy: choice('queue','steer'), auto_steer_policy: choice('admin','all'), rate_limit_per_minute: integer(),
-    interim_messages: boolean, send_error_notice: boolean, agent_preset_id: string(160), workspace_id: string(512),
+    interim_messages: boolean, split_final_reply: boolean, send_error_notice: boolean, agent_preset_id: string(160), workspace_id: string(512),
     unknown_command: choice('intercept','passthrough'), interim_recall: boolean, interim_recall_ms: integer(), deferred_timeout_ms: integer(), chat_idle_evict_days: number(0) }),
   participation: object({mode:choice('all','mentions','interest_or_mention'),window_ms:integer(1000,86400000),max_topics:integer(0,1000),mention_exempt:boolean,
     address_names:array(string(40,{nonempty:true}),30),interest_terms:array(string(64,{nonempty:true}),100),learned_interests:boolean}),
@@ -156,18 +160,26 @@ const qqSettings = object({
 const tiebaSettings = object({
   bars: array(string(160), 1000), keywords: array(string(240), 1000),
   proactive_post_bars: array(string(160,{nonempty:true}), 1000),
+  reply_each_read_bars: array(string(160,{nonempty:true}), 1000),
+  blacklist_mode: choice('off','confirm','auto'),
+  moderation_mode: choice('confirm','auto'),
   ignored_reply_bars: array(string(160,{nonempty:true}), 1000),
+  friendly_reply_uids: array(uid, 1000),
+  priority_reply_threads: array(uid, 1000),
+  reply_tone_overrides: array(object({ actor_uid: uid, until: timestamp, instruction: string(300, {nonempty:true}), priority: boolean }, ['actor_uid','until','instruction']), 1000),
+  // Accept this retired field from existing profiles and backups. It has no runtime consumer.
+  reply_once: array(object({ actor_uid: uid, thread_id: uid, since: timestamp, prefix: string(120,{nonempty:true}), instruction: string(300,{nonempty:true}) }, ['actor_uid','thread_id','since','prefix','instruction']), 1000),
   reply_pauses: array(object({ actor_uid: uid, until: timestamp, skip_before: timestamp, reason: string(2000) }, ['actor_uid','until']), 1000),
   thread_reply_pauses: array(object({ thread_id: uid, until: timestamp, skip_before: timestamp, reason: string(2000) }, ['thread_id','until','skip_before']), 1000),
   permissions: object({ sign: boolean, follow: boolean, sign_all_followed: boolean, reply: boolean, answer_questions: boolean,
-    sub_reply: boolean, new_thread: boolean, images: boolean, experimental_image_post: boolean, direct_message:boolean }),
+    sub_reply: boolean, new_thread: boolean, topic_mention:boolean, edit_signature:boolean, images: boolean, experimental_image_post: boolean, direct_message:boolean }),
   inbox:object({enabled:boolean,poll_interval_ms:integer(15000),seed_on_start:boolean,allow_legacy_auth:boolean,auth_until:nullable(timestamp),authorized_peer_uids:array(uid,100),daily_limit:integer(1,500),gap_ms:integer(1000)}),
   comment_inbox:object({enabled:boolean,poll_interval_ms:integer(15000),seed_on_start:boolean,max_pages:integer(1,30)}),
-  reply_context:object({peer_history_limit:integer(0,10),nearby_reply_limit:integer(0,10)}),
+  reply_context:object({peer_history_limit:integer(0,50),nearby_reply_limit:integer(0,10)}),
   limits: object({ read_per_round: integer(), reply_per_round: integer(), reply_per_day: integer(), sub_reply_per_round: integer(),
     sub_reply_per_day: integer(), new_thread_per_day: integer(), image_per_day: integer(), reply_gap_ms: integer() }),
   requests: object({ gap_ms: integer(), breaker_ms: integer(), dedupe_days: integer() }),
-  learning: object({ persona_evolution_enabled: boolean, hot_only: boolean, bar_style_enabled: boolean }),
+  learning: object({ persona_evolution_enabled: boolean, hot_only: boolean, bar_style_enabled: boolean, excluded_bars:array(string(160,{nonempty:true}),1000) }),
   diary: object({ enabled: boolean, private_enabled: boolean }),
   expression: object({ tone_gate_enabled: boolean, mention_name: string(240), mention_uid: string(240), mention_every_reply: boolean }),
 })
@@ -195,6 +207,7 @@ const providerSettings = object({ platform: choice('qq','tieba','bilibili'), ena
 const platformState = object({
   platform, account_entity_id: identifier, paused_until: nullable(timestamp), verification_required: boolean, verification_reason: string(2000),
   last_poll_at: nullable(timestamp), last_read_at: nullable(timestamp), last_write_at: nullable(timestamp), read_failures: integer(), write_failures: integer(),
+  signature_account_uid:uid, signature_attempt_at:timestamp,
   cursors: object({ replies: string(2000), mentions: string(2000), dm: string(2000), live: string(2000), feed: string(2000) }),
   active_conversation_id: string(240),
 }, ['platform'])
@@ -233,7 +246,7 @@ const learningState = object({
 const learningLoop = object({enabled:boolean,policy:object({
   max_cards:integer(1,1000),max_hint_chars:integer(0,2000),meme_cooldown_minutes:number(0,10000),recent_window_minutes:number(1,10000),
   max_meme_uses_per_context:integer(1,100),trial_uses_required:integer(1,100),positive_feedback_required:integer(0,100),
-  review_interval_minutes:number(1,10000),review_sources_per_batch:integer(1,10),review_max_per_day:integer(0,100),
+  review_once_daily:boolean,review_interval_minutes:number(1,10000),review_sources_per_batch:integer(1,10),review_max_per_day:integer(0,100),
   review_retry_minutes:number(1,10000),review_max_attempts:integer(1,100),
 })},['enabled'])
 const learningContent=object({label:string(40),meaning:string(240),cues:array(string(60),8),applies_to:array(string(80),6),avoid_in:array(string(80),6),
@@ -249,6 +262,10 @@ const learningHash=string(64,{pattern:/^[a-f0-9]{64}$/})
 const replyLearning=object({
   action_id:identifier, request_digest:learningHash, body_digest:learningHash, server_id:string(160,{nonempty:true}),
 },['action_id','request_digest','body_digest','server_id'])
+const replyCorrection=object({
+  action_id:identifier, request_digest:learningHash, body_digest:learningHash, server_id:string(160,{nonempty:true}),
+  correction:choice('template','missed_context'),
+},['action_id','request_digest','body_digest','server_id','correction'])
 const learningLoopState=object({version:choice(1),revision:integer(),updated_at:timestamp,
   reviews:array(object({evidence_id:string(160),attempts:integer(),retry_after:timestamp,completed_at:timestamp,status:choice('queued','done','skipped','failed'),last_task_id:string(240)},['evidence_id','attempts','retry_after','completed_at','status','last_task_id']),3000),
   offers:array(object({id:string(80),card_id:string(160),card_revision:integer(),context_hash:learningHash,session_hash:learningHash,platform,at:timestamp,query_hash:learningHash,task_id:string(240),source_scope:string(512)},['id','card_id','card_revision','context_hash','session_hash','platform','at','query_hash','task_id','source_scope']),200),
@@ -317,20 +334,29 @@ const runtimeLease = object({scope:choice('channels'),holder_id:string(160,{none
   ['scope','holder_id','pid','lease_until','renewed_at'])
 const workspacePersonaBinding = object({workspace_id:string(512,{nonempty:true}),platform:choice('main','qq','tieba','bilibili'),enabled:boolean},
   ['workspace_id','platform','enabled'])
-// Keep existing local catalogs readable during backup and restore.
+const tiebaEventFact=object({at:timestamp,bar:string(160,{nonempty:true}),actor:string(120,{nonempty:true}),
+  action:string(120,{nonempty:true}),target:string(120,{nonempty:true}),result:string(250),
+  source:choice('owner_confirmed','public_record','participant_statement'),source_thread_id:uid,source_post_id:uid,
+  public_statement:string(260,{nonempty:true}),withhold_operator:boolean,
+  operator_privacy_expiry:object({schedule_id:identifier,at:timestamp},['schedule_id','at'])},['at','bar','actor','action','target','source'])
+const tiebaPublicEvents=object({events:array(object({id:identifier,account_uid:uid,title:string(160,{nonempty:true}),
+  thread_ids:array(uid,20),cue_groups:array(array(string(80,{nonempty:true}),12),4),facts:array(tiebaEventFact,8)},
+  ['id','account_uid','title','thread_ids','cue_groups','facts']),100)},['events'])
 const gameWikiCatalog = object({
   game:string(32,{pattern:/^[a-z0-9_-]+$/}),
   captured_at:timestamp,
+  stable_release:object({version:string(32,{pattern:/^\d+(?:\.\d+){1,3}$/}),published_at:timestamp,checked_at:timestamp,
+    url:string(1200,{pattern:/^https:\/\//}),notes:array(string(400,{nonempty:true}),8)},['version','published_at','checked_at','url','notes']),
   entries:array(object({
     title:string(360,{nonempty:true}),url:string(1200,{pattern:/^https:\/\//}),
     source:string(120,{nonempty:true}),language:choice('zh','en','ja'),category:string(120),
-    aliases:array(string(120,{nonempty:true}),24),updated:string(40),
+    aliases:array(string(120,{nonempty:true}),24),updated:string(40),indexed_at:timestamp,
   },['title','url','source','language']),10000),
 },['game','captured_at','entries'])
 
 export const DOCUMENT_CONTRACTS = freeze(Object.fromEntries(Object.entries({
   settings, activity, activity_state: activityState, mood, hormone, hormone_state:hormoneState, platform_settings: providerSettings,
-  platform_state: platformState, quota, inbox, learning, learning_state: learningState, learning_loop:learningLoop,learning_loop_state:learningLoopState,learning_item:learningItem,reply_learning:replyLearning,speech, speech_state:speechState,qq_participation_state:qqParticipationState,
+  platform_state: platformState, quota, inbox, learning, learning_state: learningState, learning_loop:learningLoop,learning_loop_state:learningLoopState,learning_item:learningItem,reply_learning:replyLearning,reply_correction:replyCorrection,speech, speech_state:speechState,qq_participation_state:qqParticipationState,
   // Legacy settings and snapshots remain readable for existing stores and backups.
   expression_evolution:expressionEvolution,expression_voice:expressionVoice,
   traffic_state:trafficState, session_policy: sessionPolicy, conversation_binding: conversationBinding, bilibili_inbox_state:bilibiliInboxState,tieba_inbox_state:tiebaInboxState,tieba_reply_inbox_state:tiebaReplyInboxState,
@@ -338,6 +364,17 @@ export const DOCUMENT_CONTRACTS = freeze(Object.fromEntries(Object.entries({
   persona_reference:personaReference,
   runtime_lease:runtimeLease,
   workspace_persona_binding:workspacePersonaBinding,
+  tieba_public_events:tiebaPublicEvents,
+  tieba_moderation_rules:object({account_uid:uid,bar:string(160),mode:choice('off','confirm','auto'),rules:array(string(1500),100),thread_id:string(30)},['account_uid','bar','rules','thread_id']),
+  tieba_moderation_action:object({account_uid:uid,target:object({operation:string(40),bar:string(160),label:string(80),target_kind:string(40),forum_id:uid,
+    target_label:string(400),user_uid:uid,portrait:string(240),days:integer(1,10),reason:string(120),thread_id:uid,post_id:uid,sub_reply_id:uid,
+    to_tab_id:uid,from_tab_id:uid,page:integer(1,1000)},['operation','bar','label','target_kind','forum_id','target_label']),
+    assessment:object({rules_id:identifier,rules_revision:integer(1),rule_number:integer(1,100),rule:string(1500),quote:string(180),reason:string(240),source_message_id:uid,thread_id:uid,decided_at:timestamp},['rules_id','rules_revision','rule_number','rule','quote','reason','source_message_id','thread_id','decided_at']),
+    status:choice('prepared','submitting','accepted','rejected','unknown'),expires_at:timestamp,detail:string(240),response_sha256:string(64)},['account_uid','target','status','expires_at']),
+  tieba_blacklist_entry:object({account_uid:uid,actor_uid:uid,name:string(240),reason:string(240),source_message_id:uid,
+    official_verified_at:timestamp,operation:choice('approve','unblock'),sync:choice('submitting','unknown','failed'),detail:string(200),
+    status:choice('pending','blocked','rejected','revoked'),requested_at:timestamp,interactions:array(object({direction:choice('in','out'),source_at:timestamp,text:string(1400),thread_id:string(32),post_id:string(32)},['direction','source_at','text','thread_id','post_id']),5)},['account_uid','actor_uid','name','reason','source_message_id','status','requested_at','interactions']),
+  tieba_relationship:object({account_uid:uid,actor_uid:uid,attitude:choice('liked','disliked','neutral'),reason:string(180),source_evidence_id:identifier,source_at:timestamp},['account_uid','actor_uid','attitude','reason','source_evidence_id','source_at']),
   game_wiki_catalog:gameWikiCatalog,
 }).map(([type, value]) => [type, { type, schema_id: 'companion.' + type, schema_version: 1, value }])))
 

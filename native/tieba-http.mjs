@@ -36,11 +36,26 @@ export function parseBarHtml(html){
   while((m=re.exec(html))){const title=decodeHtml(m[2]).replace(/\s+/g,' ').trim();if(!title||seen.has(m[1]))continue;seen.add(m[1]);const tail=html.slice(re.lastIndex,re.lastIndex+400);threads.push({thread_id:m[1],title,reply_count:Number(/ti_num[^>]*>\s*(\d+)/.exec(tail)?.[1]??0)})}
   return {bar:decodeHtml(/<title[^>]*>([^<]+)/i.exec(html)?.[1]??'').replace(/吧_百度贴吧.*/,''),forum_id:/fid=(\d+)/.exec(html)?.[1]??'',following:/"is_like"\s*:\s*"?1"?/.test(html),signed:/"is_sign_in"\s*:\s*"?1"?/.test(html),threads}
 }
-export function parsePcBar(data,bar){
+export function parsePcBar(data,bar,{includeOwnerUids=false}={}){
   const value=data.data??data,forum=value.forum??{},threads=[],seen=new Set()
   for(const row of value.page_data?.feed_list??[]){const item=row.feed?.business_info_map;if(!item||!item.thread_id||!item.title)continue;const thread_id=tiebaId(item.thread_id);if(seen.has(thread_id)||item.forum_name&&item.forum_name!==bar)continue;seen.add(thread_id);threads.push({thread_id,title:decodeHtml(item.title).trim(),reply_count:Number(item.reply_num??item.reply_count??0)})}
   const first=value.page_data?.feed_list?.find(row=>row.feed?.business_info_map?.forum_id)?.feed.business_info_map
-  return {bar,forum_id:tiebaId(forum.id??forum.fid??first?.forum_id),following:String(forum.is_like??first?.forum_is_liked??'0')==='1',signed:String(value.sign_info?.user_info?.is_sign_in??forum.is_sign_in??'0')==='1',threads}
+  const result={bar,forum_id:tiebaId(forum.id??forum.fid??first?.forum_id),following:String(forum.is_like??first?.forum_is_liked??'0')==='1',signed:String(value.sign_info?.user_info?.is_sign_in??forum.is_sign_in??'0')==='1',threads}
+  if(includeOwnerUids&&forum.name===bar&&Array.isArray(forum.managers)){
+    const ownerIds=forum.managers.map(entry=>entry?.id)
+    if(ownerIds.every(id=>(typeof id==='string'||Number.isSafeInteger(id))&&/^[1-9]\d{0,29}$/.test(String(id))))result.owner_uids=ownerIds.map(String)
+  }
+  return result
+}
+export function parseTiebaForumRole(data,bar,account_uid,checked_at){
+  const {user,forum}=data.data??data
+  if(!account_uid||String(user?.id??'')!==account_uid||String(user.is_login)!=='1'||forum?.name!==bar)return null
+  const manager=String(user.is_manager),staff=String(user.is_bawu)
+  if(!['0','1'].includes(manager)||!['0','1'].includes(staff))return null
+  const listed=Array.isArray(forum.managers)&&forum.managers.some(entry=>String(entry?.id??'')===account_uid)
+  if(listed&&manager==='0'&&staff==='0')return null
+  const role=listed?'bar_owner':manager==='1'?'moderator_title_unverified':staff==='1'?'assistant_moderator':'ordinary_user'
+  return {bar,account_uid,role,checked_at,source:'tieba_official_forum'}
 }
 export function parseThreadHtml(html){
   const floors=[],owners=[],images=[],seen=new Set(),re=/<div class=["']([^"']*content[^"']*)["'][^>]*>([\s\S]*?)<\/div>/g;let m
@@ -72,6 +87,26 @@ export function parseTiebaContent(parts){
     return part}))
 }
 const common=(bduss,version='22.12.1.0',tbs='')=>Buffer.concat([pbInt(1,2),pbString(2,version),pbString(10,bduss),...(tbs?[pbString(11,tbs)]:[])])
+export function encodeTopicWithMention({bduss,tbs,forum_id,bar,title,content,name_show}){
+  return pbBytes(1,Buffer.concat([pbBytes(1,common(bduss,'22.12.1.0',tbs)),pbString(4,tbs),
+    pbString(19,content),pbString(26,tiebaId(forum_id)),pbString(27,bar),pbString(38,title),pbString(75,name_show)]))
+}
+export function encodePersonalBlacklist({bduss,actor_uid,blocked}){
+  const permission=blocked?1:2
+  return pbBytes(1,Buffer.concat([
+    pbBytes(1,common(bduss)),pbInt(2,tiebaId(actor_uid)),
+    pbBytes(3,Buffer.concat([pbInt(1,permission),pbInt(2,permission),pbInt(3,permission)]))
+  ]))
+}
+export function readPersonalBlacklistPermission(body,actor_uid){
+  const data=exactTiebaJson(body)
+  if(String(data?.error_code)!=='0'||data.has_more&&String(data.has_more)!=='0'||data.user_perm_list!==undefined&&!Array.isArray(data.user_perm_list))throw new TiebaError('贴吧黑名单读取未获确认','read_failed')
+  const matches=(data.user_perm_list??[]).filter(row=>String(row?.uid)===actor_uid)
+  if(!matches.length)return 'none'
+  const flags=['follow','interact','chat'].map(key=>String(matches[0].perm_list?.[key]))
+  if(matches.length!==1||flags.some(flag=>!['0','1'].includes(flag)))throw new TiebaError('贴吧黑名单权限无法核验','invalid_response')
+  return flags.every(flag=>flag==='1')?'all':flags.every(flag=>flag==='0')?'none':'partial'
+}
 export function encodePageRequest({thread_id,post_id,page=1,limit=30,sort=1,bduss=''}){return pbBytes(1,Buffer.concat([pbBytes(25,common(bduss,'12.64.1.1')),pbInt(4,tiebaId(thread_id)),...(post_id?[pbInt(7,tiebaId(post_id))]:[]),pbInt(5,0),pbInt(6,sort),pbInt(13,limit),pbInt(18,page),pbInt(8,0),pbInt(9,0),pbInt(74,1)]))}
 export function encodeSubRequest({thread_id,post_id,page=1,bduss=''}){return pbBytes(1,Buffer.concat([pbInt(1,tiebaId(thread_id)),pbInt(2,tiebaId(post_id)),pbInt(4,page),pbBytes(9,common(bduss))]))}
 function pbUser(bytes){const row={uid:'',name:'',name_show:'',portrait:''};for(const f of pbFields(bytes)){if(f.field===2&&f.value!==undefined)row.uid=f.value.toString();else if(f.bytes&&f.field===3)row.name=utf8(f.bytes);else if(f.bytes&&f.field===4)row.name_show=utf8(f.bytes);else if(f.bytes&&f.field===5)row.portrait=utf8(f.bytes)}if(!row.name_show)row.name_show=row.name;return row}
@@ -101,7 +136,13 @@ export function parsePostPage(bytes){
   const fields=pbFields(data),page=fields.find(row=>row.field===3)?.bytes,ints=page?pbFields(page):[]
   const number=field=>{const value=ints.find(row=>row.field===field)?.value;return value===undefined?null:small(value)},current_page=number(3),total_page=number(5)
   if(!current_page||!total_page||current_page>total_page||total_page>1000000)throw new TiebaError('官方分页坐标无法核验','invalid_response')
-  return {posts:parsePagePosts(bytes),...postPageIdentity(fields),page:{current_page,total_page,total_count:number(4)},response_sha256:createHash('sha256').update(bytes).digest('hex')}
+  const users=new Map()
+  for(const field of fields)if(field.field===13&&field.bytes){
+    const author=pbUser(field.bytes)
+    if(author.uid)users.set(author.uid,author)
+  }
+  const posts=parsePagePosts(bytes).map(post=>users.has(post.author_uid)?{...post,author:users.get(post.author_uid)}:post)
+  return {posts,...postPageIdentity(fields),page:{current_page,total_page,total_count:number(4)},response_sha256:createHash('sha256').update(bytes).digest('hex')}
 }
 export function parseSubPosts(bytes){const rows=[];for(const top of pbFields(bytes))if(top.field===2&&top.bytes)for(const p of pbFields(top.bytes))if(p.field===4&&p.bytes){const row={sub_reply_id:'',floor:0,likes:0,source_time:0,text:'',author:{uid:'',name:'',name_show:'',portrait:''}},parts=[];for(const f of pbFields(p.bytes)){if(f.value!==undefined){if(f.field===1)row.sub_reply_id=f.value.toString();else if(f.field===3)row.source_time=small(f.value);else if(f.field===6)row.floor=small(f.value)}else if(f.field===2&&f.bytes){parts.push(f.bytes);const content=pbFields(f.bytes),type=content.find(part=>part.field===1)?.value,uid=content.find(part=>part.field===15)?.value;if(type===4n&&uid)row.mention_uids=[...(row.mention_uids??[]),uid.toString()]}else if(f.field===7&&f.bytes)row.author=pbUser(f.bytes);else if(f.field===9&&f.bytes)for(const a of pbFields(f.bytes))if(a.field===1&&a.value!==undefined)row.likes=small(a.value)}if(row.sub_reply_id)rows.push({...row,...parseTiebaContent(parts)})}return rows}
 export function parseSubPage(bytes){

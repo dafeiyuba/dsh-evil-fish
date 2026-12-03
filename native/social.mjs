@@ -1,7 +1,7 @@
 import { NativeStore } from './store.mjs'
 import {assertTiebaActionTarget,tiebaBarRepliesIgnored,tiebaReplyPaused,tiebaThreadReplyPaused} from './tieba-target.mjs'
 import {checkedTiebaEmotes,assertTiebaPublishableBody} from './tieba-media.mjs'
-import {normalizeTiebaReplyEmotes} from './tieba-content.mjs'
+import {formatTiebaParagraphs,normalizeTiebaReplyEmotes} from './tieba-content.mjs'
 import {decodeTiebaPublicText,encodeTiebaPublicText,tiebaThreadUsesEncryptedReplies} from './tieba-encoded-text.mjs'
 import {outboundAllowed} from './tieba-http.mjs'
 import {redactText} from './memory-rules.mjs'
@@ -11,7 +11,12 @@ import { NativeOutbox,actionVisibility } from './outbox.mjs'
 import { isPlainObject } from './contracts.mjs'
 import {NativeSharing,isCompletedShareIntent,SharingPolicyError} from './sharing.mjs'
 import {moderationTarget} from './qq-moderation.mjs'
+import {qqPublicationMatches} from './qq-publication.mjs'
 import {currentRunScope,withRunScope,assertRunActive,abortableRun} from './run-scope.mjs'
+import {nativeSpeechSettings} from './speech.mjs'
+import {hasRhetoricalOpener,repeatsTiebaReply} from './speech-core.mjs'
+import {TIEBA_FACT_CONTINUITY_ERROR,tiebaFactContinuityIssue} from './tieba-fact-continuity.mjs'
+import {tiebaEventsForIncoming,tiebaPrivateOperatorDisclosure,TIEBA_PRIVATE_OPERATOR_ERROR} from './tieba-public-events.mjs'
 
 const KINDS=new Set(['qq.send','qq.profile','tieba.reply','tieba.post','tieba.message','tieba.sign','tieba.follow','tieba.unfollow',
   'bilibili.comment','bilibili.reply','bilibili.dynamic','bilibili.share','bilibili.like','bilibili.coin','qq.mute','qq.unmute'])
@@ -20,6 +25,12 @@ const PLATFORM_LABEL={qq:'QQ',tieba:'贴吧',bilibili:'B站'}
 const finiteTime=value=>Number.isSafeInteger(value)&&value>=0
 export const isQQModeration=kind=>kind==='qq.mute'||kind==='qq.unmute'
 const isStateAction=kind=>isQQModeration(kind)||kind==='tieba.sign'
+function assertPublicTiebaRecipient(body,context){
+  if(context.platform!=='tieba'||context.autonomous!==true||context.owner_authorized===true||!context.actor_uid||/^dm:/.test(context.conversation_id??''))return
+  const plain=(decodeTiebaPublicText(body,{redact:false})??body).replace(/“[^”]*”|「[^」]*」|"[^"]*"/gu,'')
+  const ownerAddress=/(?:^|[，,。！？!?；;\n])\s*(?:(?:可是|不过|但是|可|但|哎|嗯|喂)\s*)?主人\s*(?:[你您]|[，,：:！!])/u
+  if(ownerAddress.test(plain))throw new Error('当前收件人是普通贴吧来者。提到主人时用第三人称，并用「你」或对方昵称称呼当前收件人。')
+}
 export function normalizeQQModerationTarget(kind,target,context={}){
   if(!isQQModeration(kind))throw new Error('未知群管理操作')
   fields(target,['conversation_id','member_uid','duration_seconds'])
@@ -61,25 +72,28 @@ export class NativeSocial {
     if(platform==='tieba'){
       if(kind==='tieba.reply'&&tiebaBarRepliesIgnored(cfg.tieba,target.bar))throw new Error('主人已永久忽略此吧来信，已跳过回复')
       if(kind==='tieba.reply'&&tiebaThreadReplyPaused(cfg.tieba,target.thread_id,this._now()))throw new Error('主人已暂停回复此贴吧帖子')
-      if(kind==='tieba.reply'&&tiebaReplyPaused(cfg.tieba,target.reply_uid,this._now()))throw new Error('主人已临时暂停回复此贴吧账号')
+      const peerUid=['tieba.post','tieba.reply'].includes(kind)?target.mention?.uid??target.reply_uid:kind==='tieba.message'?target.recipient_uid:undefined
+      if(tiebaReplyPaused(cfg.tieba,peerUid,this._now()))throw new Error('主人已暂停回复此贴吧账号')
       const flag=kind==='tieba.message'?'direct_message':kind==='tieba.post'?'new_thread':kind==='tieba.reply'?'reply':kind==='tieba.sign'?'sign':'follow'
       if(permissions[flag]!==true)throw new Error('贴吧对应操作已关闭')
+      if(kind==='tieba.post'&&target.mention&&permissions.topic_mention!==true)throw new Error('贴吧主题帖艾特权限已关闭')
       if(kind==='tieba.reply'&&(target.post_id||target.sub_reply_id)&&permissions.sub_reply!==true)throw new Error('贴吧楼中楼回复已关闭')
     }
     if(kind==='qq.profile'&&this.store.getDocument('activity')?.value.qq?.profile_authorized!==true)throw new Error('QQ头像昵称修改尚未授权')
     if(isQQModeration(kind)){
-      const moderation=cfg.qq?.moderation??{},group=target.conversation_id?.replace(/^group:/,'')
-      if(moderation.enabled!==true||!moderation.allowed_group_uids?.includes(group))throw new Error('本群禁言与解禁功能尚未启用')
+      if(!this.providers.qq?.allowsModerationGroup?.(target.conversation_id))throw new Error('当前 QQ 设置未开放该群')
     }
     return platform
   }
   _authorize(kind,target,context={}){
     const platform=this._permission(kind,target)
+    if(kind==='tieba.reply'&&Object.hasOwn(target,'mention')&&(context.owner_authorized!==true||context.autonomous===true))throw new Error('新楼艾特需要主人的明确授权')
     if(isQQModeration(kind)){
       if(!qqModerationAuthorized(kind,target,context))throw new Error('群管理仅限本轮真实管理员的明确文字命令；请问清群、成员和时长，不从引用或其他平台借权限')
       return platform
     }
     if(kind==='qq.send'&&context.can_manage_qq===true&&this.providers.qq?.managementAuthority?.(context,target))return platform
+    if(context.platform==='qq'&&qqPublicationMatches(context.qq_publication,kind,target))return platform
     if(context.owner_authorized===true||context.can_manage===true)return platform
     if(kind==='tieba.message'&&!(context.platform==='tieba'&&context.conversation_id===target.conversation_id&&context.actor_uid===target.recipient_uid&&context.source_scope))throw new Error('贴吧私信只能回应当前真实来信对象')
     if(context.platform==='tieba'&&/^dm:/.test(context.conversation_id??'')&&kind!=='tieba.message')throw new Error('本轮贴吧私信不能改发公开帖子或联系其他对象')
@@ -128,13 +142,17 @@ export class NativeSocial {
   }
   _requireIncomingDecision(kind,target,context){
     if(kind!=='tieba.reply'||context.platform!=='tieba'||context.autonomous!==true||context.owner_authorized===true||context.can_manage===true||!context.task_id)return
-    const candidates=this.store.db.prepare("SELECT id,target_json,metadata_json,source_evidence_id FROM actions WHERE platform='tieba' AND kind='activity.incoming' AND json_extract(metadata_json,'$.execution')='model' AND json_extract(metadata_json,'$.human')=1 AND json_extract(metadata_json,'$.batch_id')=?").all(context.task_id)
+    const candidates=this.store.db.prepare("SELECT id,target_json,metadata_json,source_evidence_id,body FROM actions WHERE platform='tieba' AND kind='activity.incoming' AND json_extract(metadata_json,'$.execution')='model' AND json_extract(metadata_json,'$.human')=1 AND json_extract(metadata_json,'$.batch_id')=?").all(context.task_id)
     if(!candidates.length)return // Autonomous exploration is not an incoming batch.
     const matches=candidates.filter(row=>{const source=JSON.parse(row.target_json);return source.channel==='comment'&&['bar','thread_id','post_id','sub_reply_id'].every(key=>(source[key]??'')===(target[key]??''))&&(source.sub_reply_id?source.reply_uid===target.reply_uid:!target.reply_uid||target.reply_uid===(source.actor_uid??source.reply_uid))})
     if(matches.length!==1)throw new Error('当前回复无法唯一对应本轮真实来信')
     const row=matches[0],metadata=JSON.parse(row.metadata_json)
-    if(metadata.trigger==='manual')return
-    if(!hasContextualTiebaReplyDecision(this.store,{incoming_task_id:row.id,task_id:context.task_id,session_id:context.session_id??'',source_evidence_id:row.source_evidence_id}))throw new Error('请先根据上下文确认实际谈话对象是自己，并为这条来信选择reply，才可准备发表')
+    if(metadata.trigger!=='manual'&&!hasContextualTiebaReplyDecision(this.store,{incoming_task_id:row.id,task_id:context.task_id,session_id:context.session_id??'',source_evidence_id:row.source_evidence_id}))throw new Error('请先根据上下文确认实际谈话对象是自己，并为这条来信选择reply，才可准备发表')
+    const source=JSON.parse(row.target_json)
+    let publicContext;try{publicContext=JSON.parse(metadata.public_context??'null')}catch{}
+    const at=row.source_evidence_id?this.store.db.prepare('SELECT source_at FROM evidence WHERE id=?').get(row.source_evidence_id)?.source_at:undefined
+    const events=tiebaEventsForIncoming(this.store,source,row.body,publicContext,at??undefined)
+    return {body:row.body,uid:source.actor_uid??source.reply_uid,events}
   }
   _tiebaRound(){
     return new NativeRoundPolicy({store:this.store,platform:'tieba',now:this.now})
@@ -154,10 +172,12 @@ export class NativeSocial {
       if(!this.providers.qq.managementAuthority(trusted_context,result.action.target))throw new Error('当前管理员群发授权已失效')
       this.store.transaction(()=>{const action=this.outbox.get(result.action.id,{internal:true}),source=Object.fromEntries(['platform','conversation_id','session_id','actor_uid','source_scope'].map(key=>[key,trusted_context[key]]));this.store.db.prepare('UPDATE actions SET metadata_json=? WHERE id=?').run(JSON.stringify({...action.metadata,qq_management:source}),action.id)})
     }
-    if(!result.duplicate&&result.action&&trusted_context.task_id){
-      const task_id=trusted_context.task_id,round_id=trusted_context.round_id??task_id
+    if(!result.duplicate&&result.action&&(trusted_context.task_id||trusted_context.qq_publication)){
+      const command=trusted_context.qq_publication,task_id=trusted_context.task_id??command.source_scope.slice(3),round_id=trusted_context.round_id??task_id
       if(typeof task_id!=='string'||typeof round_id!=='string'||task_id.length>512||round_id.length>512||/[\0\r\n]/.test(task_id+round_id))throw new Error('可信活动标识无效')
-      this.store.transaction(()=>{const action=this.outbox.get(result.action.id,{internal:true}),metadata={...action.metadata,prepared_in:{task_id,round_id}}
+      this.store.transaction(()=>{const action=this.outbox.get(result.action.id,{internal:true}),metadata={...action.metadata,prepared_in:{task_id,round_id},
+        ...(qqPublicationMatches(command,action.kind,action.target)?{qq_publication:command}:{}),
+        ...(trusted_context.qq_group_operator?{qq_group_operator:trusted_context.qq_group_operator}:{})}
         this.store.db.prepare('UPDATE actions SET metadata_json=? WHERE id=?').run(JSON.stringify(metadata),action.id)})
       result.action=this.outbox.get(result.action.id)
     }
@@ -178,7 +198,7 @@ export class NativeSocial {
     const scope=trusted_context.round_id??trusted_context.task_id,round=this._tiebaRound()
     if(input.kind==='tieba.post'&&trusted_context.autonomous===true&&!round.isTiebaExplore(scope))throw new Error('只有贴吧浏览轮次可以自主发新帖')
     this._checkRound(round,scope,input)
-    this._requireIncomingDecision(input.kind,input.target,trusted_context)
+    const incoming=this._requireIncomingDecision(input.kind,input.target,trusted_context)
     if(!provider)throw new Error(PLATFORM_LABEL[platform]+'执行器尚未就绪')
     if(platform==='tieba'&&input.kind!=='tieba.message'){assertTiebaActionTarget(input.kind,input.target);checkedTiebaEmotes(input.target.emotes??[])}
     if(input.kind==='qq.send'){
@@ -197,6 +217,32 @@ export class NativeSocial {
       return provider.prepareModeration({operation:input.kind==='qq.mute'?'mute':'unmute',...input.target,idempotency_key:input.idempotency_key,...(input.source_evidence_id?{source_evidence_id:input.source_evidence_id}:{})},trusted_context)
     }
     if(typeof input.body!=='string')throw new Error('请提供完整正文；不自动改写已准备内容')
+    if(['tieba.post','tieba.reply'].includes(input.kind)){
+      const encrypted=input.target.encrypt_replies===true||input.kind==='tieba.reply'&&tiebaThreadUsesEncryptedReplies(this.store,input.target.thread_id)
+      const plain=encrypted?(decodeTiebaPublicText(input.body,{redact:false})??input.body):input.body
+      const text=input.kind==='tieba.post'?String(input.target.title??'')+'\n'+plain:plain
+      if(tiebaPrivateOperatorDisclosure(this.store,{text,thread_id:input.target.thread_id}))throw new Error(TIEBA_PRIVATE_OPERATOR_ERROR+'原稿没有入队。')
+    }
+    if(input.kind==='tieba.reply')assertPublicTiebaRecipient(input.body,trusted_context)
+    const checkReplyFacts=body=>{
+      if(incoming&&tiebaFactContinuityIssue(incoming.body,body,incoming.events))throw new Error(TIEBA_FACT_CONTINUITY_ERROR+'原稿没有入队。')
+    }
+    const checkReplyExpression=body=>{
+      if(input.kind!=='tieba.reply'||trusted_context.autonomous!==true)return
+      const speech=nativeSpeechSettings(this.store).value
+      if(!speech.enabled)return
+      if(hasRhetoricalOpener(body)){
+        throw new Error('表达提醒发现首句是反问开场。把首句重写成具体回答、看法或反驳，再提交到同一个回复位置。')
+      }
+      if(!speech.repetition_hints||!incoming?.uid)return
+      const prior=this.store.db.prepare(`SELECT body FROM actions
+        WHERE platform='tieba' AND kind='tieba.reply' AND status IN ('confirmed','queued','leased','submitting')
+        AND json_extract(target_json,'$.thread_id')=?
+        AND COALESCE(json_extract(target_json,'$.reply_uid'),json_extract(receipt_json,'$.reply_uid'))=?
+        ORDER BY COALESCE(confirmed_at,created_at) DESC LIMIT 6`).all(input.target.thread_id,incoming.uid)
+      const previous=prior.map(row=>decodeTiebaPublicText(row.body,{redact:false})??row.body)
+      if(repeatsTiebaReply(body,incoming.body,previous))throw new Error('表达提醒发现你又对同一个人重复旧话或旧梗。请直接回应对方这次说的内容，写一版有新意思的回复后提交。原稿没有入队。')
+    }
     if(trusted_context.autonomous===true&&input.kind==='tieba.reply'&&input.target.intent!=='joke'&&input.body.trim()&&input.target.emotes?.includes('滑稽')){
       // A declined decoration must not block an otherwise valid text reply.
       const {emotes,...target}=input.target,allowed=emotes.filter(name=>name!=='滑稽')
@@ -209,6 +255,7 @@ export class NativeSocial {
       if(plaintext===null||!outboundAllowed(plaintext)||redactText(plaintext)!==plaintext)throw new Error('加密帖缺少可公开发表的加密正文')
     }
     if(input.kind==='tieba.reply'&&tiebaThreadUsesEncryptedReplies(this.store,input.target.thread_id)){
+      if(input.target.mention)throw new Error('这篇只发表加密文字回帖，不能艾特公开账号')
       return this.store.transaction(()=>{
         const decoded=decodeTiebaPublicText(input.body,{redact:false}),plain=decoded??input.body
         if(input.target.asset_ids?.length||input.target.emotes?.length)throw new Error('这篇只发表加密文字回帖，请移除图片及独立表情')
@@ -218,12 +265,24 @@ export class NativeSocial {
         const body=decoded!==null?input.body:previous&&decodeTiebaPublicText(previous.body)===plain?previous.body:encodeTiebaPublicText(plain)
         if(body.length>(input.target.post_id?300:400))throw new Error('加密后超过贴吧长度限制，楼中楼请把正文缩至约 17 个汉字再试')
         return this.outbox.prepare({platform,kind:input.kind,target:input.target,body,idempotency_key:input.idempotency_key,
-          source_evidence_id:input.source_evidence_id,not_before:input.not_before,approval:'required'})
+          source_evidence_id:input.source_evidence_id,not_before:input.not_before,approval:'required'}, {validateNew:()=>{checkReplyFacts(plain);checkReplyExpression(plain)}})
       })
     }
     if(input.kind==='bilibili.share'&&input.target.via==='qq')return this.sharing.prepare(input,trusted_context)
+    if(['tieba.post','tieba.reply'].includes(input.kind)&&!input.target.encrypt_replies&&!trusted_context.source_scope?.startsWith('scheduled-tieba:')){
+      const previous=input.idempotency_key&&this.outbox.getByIdempotencyKey(platform,input.idempotency_key)
+      // Existing frozen drafts keep their original digest across upgrades.
+      if(previous?.body!==input.body){
+        const topic=input.kind==='tieba.post',limit=topic?2000:input.target.post_id?300:64000
+        input={...input,body:formatTiebaParagraphs(input.body,{topic,limit})}
+      }
+    }
     const result=this.outbox.prepare({platform,kind:input.kind,target:input.target,body:input.body,idempotency_key:input.idempotency_key,
-      source_evidence_id:input.source_evidence_id,not_before:input.not_before,approval:'required'}, {validateNew:()=>this._checkAutonomousFunnyFace(input,trusted_context)})
+      source_evidence_id:input.source_evidence_id,not_before:input.not_before,approval:'required'}, {validateNew:()=>{
+        checkReplyFacts(input.body)
+        checkReplyExpression(input.body)
+        this._checkAutonomousFunnyFace(input,trusted_context)
+      }})
     if(input.kind==='bilibili.share')result.action=this.sharing.decorate(result.action,trusted_context)
     return result
   }
@@ -246,7 +305,12 @@ export class NativeSocial {
     // Explicit operator commands do not enter autonomous quiet-hour scheduling
     // or reserve a model wake. The exact same Outbox/QQ dispatcher still owns
     // the network boundary, receipt and unknown/no-replay behavior.
-    if(isQQModeration(prepared.action.kind)||prepared.action.kind==='qq.send'&&context.platform==='qq'&&(context.can_manage===true||context.can_manage_qq===true)&&context.conversation_id?.startsWith('private:'))return this.dispatch(prepared.action.id,{authorization:approval.authorization,expected_digest:prepared.action.request_digest})
+    const currentQQReply=prepared.action.kind==='qq.send'&&context.platform==='qq'&&prepared.action.target?.origin==='reply'
+      &&prepared.action.target.conversation_id===context.conversation_id&&!!input.source_evidence_id&&context.bound_evidence_ids?.includes(input.source_evidence_id)
+    const privateQQManagement=prepared.action.kind==='qq.send'&&context.platform==='qq'
+      &&(context.can_manage===true||context.can_manage_qq===true)&&context.conversation_id?.startsWith('private:')
+    if(isQQModeration(prepared.action.kind)||currentQQReply||privateQQManagement)
+      return this.dispatch(prepared.action.id,{authorization:approval.authorization,expected_digest:prepared.action.request_digest})
     if(this.activity){
       const carrier=this.activity.enqueuePublication({platform:prepared.action.platform,action_id:prepared.action.id})
       if(carrier.task.status==='draft')this.activity.activatePublication(carrier.task.id,{expected_digest:carrier.task.request_digest})
@@ -338,8 +402,20 @@ export class NativeSocial {
   async publicationRunner(batch,controls={}){
     const publication=batch.publication
     if(!publication)throw new Error('缺少已冻结的发表动作')
+    const schedule=publication.metadata?.scheduled_reply
+    if(schedule&&(!finiteTime(schedule.expires_at)||schedule.expires_at<=this._now())){
+      if(publication.status==='queued')this.outbox.cancel(publication.id,{expected_digest:publication.request_digest,reason:'定时回帖的本轮发送时间已过'})
+      return {status:'blocked',reason:'定时回帖的本轮发送时间已过'}
+    }
+    if(schedule)try{
+      if(typeof this.verifyScheduledPublication!=='function')throw Error('定时回帖授权无法核验')
+      await this.verifyScheduledPublication(publication)
+    }catch(error){
+      if(this.outbox.get(publication.id)?.status==='queued')this.outbox.cancel(publication.id,{expected_digest:publication.request_digest,reason:String(error?.message??'定时回帖授权无法核验').slice(0,180)})
+      return {status:'blocked',reason:'定时回帖授权当前不可用'}
+    }
     const timeout=this.store.getDocument(this.activity?.policy_id??'activity')?.value.batching?.task_timeout_ms??600000
-    const deadline_at=Math.min(...[controls.deadline_at,batch.lease_until,this._now()+timeout].filter(finiteTime))
+    const deadline_at=Math.min(...[controls.deadline_at,batch.lease_until,this._now()+timeout,schedule?.expires_at].filter(finiteTime))
     const assert_active=()=>{
       controls.assert_active?.()
       // Retain a carrier check even when an older caller omits controls.
@@ -358,6 +434,9 @@ export class NativeSocial {
     if(!action||typeof action.kind!=='string')throw new Error('发送闸缺少原生动作')
     if(action.target?.share_intent_id)this._permission('bilibili.share',{via:'qq'})
     this._permission(action.kind,action.target)
+    if(action.metadata?.qq_group_operator&&!this.providers.qq?.verifyGroupOperator?.(action.metadata.qq_group_operator))
+      throw Object.assign(new Error('QQ 群主人的工具授权已失效'),{native_action_outcome:'blocked'})
+    if(action.metadata?.qq_publication&&!this.providers.qq?.verifyPublicationCommand?.(action))throw Object.assign(new Error('QQ 主人指令或会话授权已失效'),{native_action_outcome:'blocked'})
     if(action.metadata?.qq_management&&!this.providers.qq?.managementAuthority?.(action.metadata.qq_management,action.target))throw new Error('原私聊管理员指令已失效，未开始发送，不补发')
     const proactive=action.kind==='bilibili.share'||action.kind==='qq.profile'||action.kind==='qq.send'&&action.target.origin!=='reply'&&!action.metadata?.qq_management
     if(proactive){

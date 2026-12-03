@@ -27,12 +27,12 @@ export function compactNativeReadParameters(schema){
   const factored={...schema,anyOf:branches},args=properties.args,types={}
   // The same field type need only appear once. Each operation still declares
   // its allowed keys locally, so additionalProperties:false keeps its meaning.
-  if(!isPlainObject(args)||Object.keys(args).some(key=>key!=='type'))return factored
+  if(!isPlainObject(args)||Object.keys(args).some(key=>key!=='type'))return factorOperationEnum(factored)
   for(const branch of branches){
     const fields=branch.properties.args
-    if(!isPlainObject(fields)||!isPlainObject(fields.properties)||Object.keys(fields).some(key=>!['properties','required','additionalProperties'].includes(key)))return factored
+    if(!isPlainObject(fields)||!isPlainObject(fields.properties)||Object.keys(fields).some(key=>!['properties','required','additionalProperties'].includes(key)))return factorOperationEnum(factored)
     for(const[key,value]of Object.entries(fields.properties)){
-      if(locationDependent(value)||Object.hasOwn(types,key)&&!isDeepStrictEqual(types[key],value))return factored
+      if(locationDependent(value)||Object.hasOwn(types,key)&&!isDeepStrictEqual(types[key],value))return factorOperationEnum(factored)
       types[key]=value
     }
   }

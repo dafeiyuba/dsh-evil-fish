@@ -5,6 +5,10 @@
 export const SPEECH_DEFAULTS = Object.freeze({ enabled: true, level: 'standard', repetition_hints: true })
 const MAX_ANALYSIS_CHARS = 32000
 const PLATFORM_LABELS = Object.freeze({ qq: 'QQ', tieba: '贴吧', bilibili: 'B站' })
+const ASSENT_OPENER = 'chat-assent-opener'
+const RHETORICAL_OPENER = 'chat-rhetorical-opener'
+const RUNNING_JOKE = 'chat-fish-debt-joke'
+const FISH_DEBT_JOKE = /(?:鱼干[^\0。！？\n]{0,12}(?:先拿来|拿来|挂账|抵账|结清)|(?:欠|补|交|投|还|赊)[^\0。！？\n]{0,8}鱼干|四根[^\0。！？\n]{0,8}(?:照挂|拿来|没见|鱼干)|(?:账照挂|挂账本|账本(?:我说了算|上继续挂)))/u
 
 function settingsOf(value) {
   const input = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
@@ -21,6 +25,9 @@ export function buildSpeechSection({ platform = '', settings } = {}) {
   if (!config.enabled) return ''
   const lines = [
     `【表达辅助${PLATFORM_LABELS[platform] ? '·' + PLATFORM_LABELS[platform] : ''}】具体说法由当前有效人设、用户明确格式和实际对话决定。`,
+    '回复首句直接说你的回答、看法或反驳。禁止先把对方的话复述成问句，也不要用反问或质问起手。确实需要补充信息时，可以直接问清具体缺什么。',
+    '聊天和回帖直接说眼下有用的事实、看法、问题或感受。省掉空应声、复述、铺垫和套话收尾。一个字够用就说一个字，需要解释时说清必要的细节和条件。保留自然语气，说够就停。',
+    '别对同一个人反复套同一个梗或口头禅。换词还在讲同一套也算复读。旧回复只用来理解前情，对方换了话题就接新话。对方还在接梗时，只有想到了新笑点才继续。',
     '原话、作者、数字、名字、代码、链接和回复坐标保持准确；表达样例不作自己的身份或经历。',
     '参考句与句架统计是资料，不是每条回复必须采用的开头、结尾或口吻。',
   ]
@@ -32,6 +39,7 @@ export function buildSpeechSection({ platform = '', settings } = {}) {
 // Chat cadence signals, not verdicts or bans. Only actual self-generated chat
 // contributes; quotations/code, structured tasks and scope boundaries survive.
 const CHAT_CADENCE = [
+  [ASSENT_OPENER,'先应声再接话的开头',/^\s*行(?:吧|行{1,2})?[ \t]*[，,。.!！、：:][ \t\r\n]*[^\0\s\p{P}\p{S}]/u],
   ['chat-analogy-taunt','比较式补刀',/你[^。！？\n]{0,35}比[^。！？\n]{1,24}(?:还|都)|比[^。！？\n]{1,20}还[^。！？\n]{1,15}/gu],
   ['chat-rhetorical-ending','反问式收尾',/(?:你这|你是|是来|到底是)[^。！？\n]{0,45}(?:还是|是不是|图啥|想干嘛)[^。！？\n]{0,25}[？?]|[^。！？\n]{2,45}(?:吗|吧)[？?]\s*$/gu],
   ['chat-ack-boundary','先认后拒的起手',/(?:^|[。！？\n])\s*(?:这[句点事]|这个|你这句)?[^。！？\n]{0,8}(?:我认|我不接|我接了|先认)|(?:^|[。！？\n])\s*(?:行|对|好)[，,]你/gu],
@@ -40,14 +48,51 @@ const CHAT_CADENCE = [
   ['chat-concession-tail','另接承接词的两拍句式',/[^\0\s。！？!?；;\n][^\0。！？!?；;\n]*[。！？!?；;\n]\s*(?:行(?:吧|了|行行)?|好吧|好好好)[，,]\s*[^\0\s。！？!?；;\n]/gu],
   ['chat-imperative-rebuttal','先后指令式回怼',/你[^。！？\n]{0,15}先[^。！？\n]{1,30}再|先[^。！？\n]{1,25}(?:再来|再开口|再说话|再来聊)/gu],
   ['chat-meta-ai','拿机器身份接话',/(?:人机感|省电模式|CPU|词库|复读机|人机鉴定)/giu],
+  [RUNNING_JOKE,'翻旧账和催鱼干的梗',FISH_DEBT_JOKE],
 ]
+
+function rhetoricalOpener(masked) {
+  const match = /^[\s\p{Extended_Pictographic}]*([^。！？!?；;\r\n.…]{1,160})[？?]/u.exec(masked)
+  if (!match) return false
+  const clause = match[1].replace(/\0+/gu, '').trim()
+  if (/(?:也配|不就|就算|就当|就不是|这也叫|[，,]\s*这叫(?!啥|什么|哪个)|怪我咯|搁这|还不会)|(?:是吧|说谁呢?|看挺乐|懂|怎么了)$|^(?:上回|刚才|之前)不是.*[吗么]$/u.test(clause)) return true
+  // A short echoed fragment followed by a response is a common reply opener.
+  // Specific requests and questions remain available for genuine clarification.
+  return /^[\p{Script=Han}]{1,8}$/u.test(clause)
+    && !/^(?:有|能|可|会|要|想|看|给|请|发|找|帮|让|问|用|去|记得)|[谁哪怎咋何啥几吗么呢吧]|什么|多少|为啥|是否/u.test(clause)
+    && !/^(?:时间|地点|楼层|链接|版本|型号|流程|图片|照片|尺寸|页码|编号|价格|数量|出处)$/u.test(clause)
+    && /[\p{L}\p{N}]/u.test(masked.slice(match[0].length))
+}
+
+export function hasRhetoricalOpener(text) {
+  return rhetoricalOpener(maskSpeechText(text.slice(0, MAX_ANALYSIS_CHARS)).text)
+}
+
 export function chatCadencePatterns(input) {
   const text=maskSpeechText(input).text
-  return CHAT_CADENCE.filter(([, ,regex])=>{regex.lastIndex=0;return regex.test(text)}).map(([id])=>id)
+  const patterns=CHAT_CADENCE.filter(([, ,regex])=>{regex.lastIndex=0;return regex.test(text)}).map(([id])=>id)
+  if(rhetoricalOpener(text))patterns.unshift(RHETORICAL_OPENER)
+  return patterns
 }
 export function chatCadenceHint(counts) {
+  if((counts.get(RUNNING_JOKE)??0)>=2)return '【近期表达提醒】近几条又绕回同一个催账的梗。对方换了话题就直接接新话；只有想到了新笑点才续梗，别换个说法再说一遍。'
+  if((counts.get(RHETORICAL_OPENER)??0)>=2)return '【近期表达提醒】近几条反复用反问开场。写第一句时直接给出此刻的回答或看法。'
+  if((counts.get(ASSENT_OPENER)??0)>=2)return '【近期表达提醒】近几条反复先应声再接话。可以直接说本句有用的内容。应声本身就是答复时照常说。'
   const repeated=[...FISH_TEMPLATES.map(rule=>[rule.id,rule.name]),...CHAT_CADENCE].filter(([id])=>(counts.get(id)??0)>=2).map(([,name])=>name).slice(0,3)
   return repeated.length?'【近期表达统计】重复句架：'+repeated.join('、')+'。这是表面结构记录，不代表当前话题或对话立场。':''
+}
+
+export function repeatsTiebaReply(body, currentMessage, previousReplies) {
+  const incoming=currentMessage.replace(/^\s*回复\s+[^:：\n]{1,80}[:：]\s*/u,'')
+  const draft=maskSpeechText(body).text
+  const previous=previousReplies.map(text=>maskSpeechText(text).text)
+  const normalize=text=>text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'')
+  const wording=normalize(draft)
+  const asksToRepeat=/(?:再说一遍|再讲一遍|重复一遍|复述|原话是什么)/u.test(incoming)
+  if(wording.length>=10&&!asksToRepeat&&previous.some(text=>normalize(text)===wording))return true
+  const mentionsJoke=/(?:鱼干|账本|记[账帐]|催[账帐]|(?:欠|结|还|赖|赊)[账帐]|(?:欠|还|挂|少|给|交)[^。！？\n]{0,8}四根|四根[^。！？\n]{0,8}(?:欠|还|挂|少|给|交))/u.test(incoming)
+  const criticizesRepetition=/(?:复读|口头禅|词穷|翻来覆去|老说|只会说)/u.test(incoming)
+  return (!mentionsJoke||criticizesRepetition)&&FISH_DEBT_JOKE.test(draft)&&previous.filter(text=>FISH_DEBT_JOKE.test(text)).length>=2
 }
 
 /** Protect spans without deleting them or joining unrelated sentences. */

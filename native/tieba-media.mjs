@@ -39,6 +39,16 @@ export function compileTiebaMedia(body,{emotes=[],images=[]}={}){
 export function compileTiebaPcMedia(body,{emotes=[]}={}){
  return compileTiebaMedia(body,{emotes})
 }
+// The current official PC reply editor normalizes each Enter to CRLF.
+// Source: pb.160c8c07.js, core:1580 (editor delta serialization).
+export function compileTiebaReplyLineBreaks(body){
+ return body.replace(/\r\n|[\r\n]/g,'\r\n')
+}
+// The official PC reply editor serializes a selected user as #(at,portrait,name).
+export function compileTiebaFloorMention({portrait,name}){
+ if(!/^tb\.1\.[a-z0-9_.%-]+$/i.test(portrait)||!name||/[(),#\r\n]/.test(name))throw new TiebaContentError('目标头像标识或昵称无法安全构造艾特')
+ return '#(at,'+portrait+','+name+') '
+}
 // The official topic editor submits getContentUbb(): html2ubb maps each
 // line break to [br] and escapes literal brackets before adding UBB tags.
 export function compileTiebaTopicParagraphs(body){
@@ -99,14 +109,14 @@ function emoteName(part){
 }
 // WAP publication may replace the upload handle. Only an exact byte match to
 // the selected native asset can establish that an unrelated handle is ours.
-export async function verifyTiebaReadbackImage(row,{body,emotes=[],image,fetcher=fetch,signal}={}){
+export async function verifyTiebaReadbackImage(row,{body,emotes=[],image,mention_uid='',fetcher=fetch,signal}={}){
  if(!/^[a-f0-9]{64}$/.test(image?.asset_sha256??''))return null
  const pictures=(row.content_parts??[]).filter(part=>part.type===3)
  if(pictures.length!==1)return null
  const field=pictures[0].protocol_fields?.find(field=>field.field===25&&field.base64)
  let url;try{url=new URL(field?Buffer.from(field.base64,'base64').toString('utf8'):pictures[0].src??pictures[0].link);if(url.protocol!=='https:'||!['tiebapic.baidu.com','imgsrc.baidu.com','imgsa.baidu.com'].includes(url.hostname)||url.username||url.password||url.port||url.hash||!/^\/forum\/pic\/item\/[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png|gif|webp)$/.test(url.pathname))return null}catch{return null}
  const verified={...image,url:url.href}
- if(!matchesTiebaMedia(row,{body,emotes,images:[verified]}))return null
+ if(!matchesTiebaMedia(row,{body,emotes,images:[verified],mention_uid}))return null
  const response=await fetcher(url.href,{method:'GET',redirect:'error',credentials:'omit',signal})
  if(!response.ok||!/^image\//i.test(response.headers.get('content-type')??'')||Number(response.headers.get('content-length')??0)>2*1024*1024){await response.body?.cancel().catch(()=>{});return null}
  let size=0;const hash=createHash('sha256'),reader=response.body?.getReader()
@@ -114,14 +124,16 @@ export async function verifyTiebaReadbackImage(row,{body,emotes=[],image,fetcher
  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>2*1024*1024)return null;hash.update(value)}}finally{await reader.cancel().catch(()=>{})}
  return size&&hash.digest('hex')===image.asset_sha256?verified:null
 }
-export function matchesTiebaMedia(row,{body,emotes=[],images=[]}={}){
+export function matchesTiebaMedia(row,{body,emotes=[],images=[],mention_uid=''}={}){
  const parts=row.content_parts??[],faces=parts.filter(part=>part.type===2),pics=parts.filter(part=>part.type===3)
+ const mentions=mention_uid?parts.filter(part=>part.type===4):[]
+ if(mention_uid&&(mentions.length!==1||mentions[0].uid!==mention_uid))return false
  if(faces.length!==emotes.length||pics.length!==images.length||faces.some((part,i)=>emoteName(part)!==emotes[i]))return false
  for(let i=0;i<images.length;i++){
   const expected=new URL(images[i].url).pathname.split('/').at(-1),values=[pics[i].src,pics[i].link,...(pics[i].protocol_fields??[]).filter(p=>p.base64).map(p=>Buffer.from(p.base64,'base64').toString('utf8'))]
   if(!values.some(value=>{try{const url=new URL(value);return ['http:','https:'].includes(url.protocol)&&['tiebapic.baidu.com','imgsrc.baidu.com','imgsa.baidu.com'].includes(url.hostname)&&url.pathname.split('/').at(-1)===expected}catch{return false}}))return false
  }
- const ranges=parts.filter(part=>part.type===2||part.type===3).sort((a,b)=>b.start-a.start);let plain=row.text
+ const ranges=[...faces,...pics,...mentions].sort((a,b)=>b.start-a.start);let plain=row.text
  for(const part of ranges){if(!Number.isSafeInteger(part.start)||!Number.isSafeInteger(part.end)||part.start<0||part.end<part.start||part.end>plain.length)return false;plain=plain.slice(0,part.start)+plain.slice(part.end)}
  const compact=s=>s.replace(/\s+/gu,'');return compact(plain)===compact(body)
 }

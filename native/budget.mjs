@@ -92,7 +92,6 @@ export class NativeBudget {
       if (!phase.valley && !urgent && !manual) return { allowed: false, reason: 'peak', not_before: phase.nextValleyAt }
       const remaining = policy.batching?.min_valley_remaining_ms ?? 120000
       if (!manual && heavy && Number.isFinite(phase.nextPeakAt) && at + remaining >= phase.nextPeakAt) return { allowed: false, reason: 'valley_ending', not_before: valleyDecision(phase.nextPeakAt + 1, { holidays: policy.holidays || [] }).nextValleyAt }
-      if (!token_exempt && estimated_tokens > (budgetPolicy.max_task_tokens ?? 30000)) return { allowed: false, reason: 'task_reservation_too_large' }
       const date = shanghaiTime(at).date, reservation = 'reservation:' + hash(date + '\0' + id)
       const existing = this.store.db.prepare('SELECT status FROM actions WHERE id=?').get(reservation)
       if (existing) return { allowed: false, reason: 'duplicate', reservation_id: reservation, status: existing.status }
@@ -101,7 +100,7 @@ export class NativeBudget {
       if (open.length >= (policy.batching?.max_concurrent ?? 1)) return { allowed: false, reason: 'busy' }
       if (open.filter(row=>metadataOf(row).platform===platform).length >= (policy.batching?.max_per_platform ?? 1)) return { allowed: false, reason: 'busy' }
       const state = this._state(), day = this._day(state, date),counts=this._wakeCounts(date,day.wakes,day.tokens,day.reserved_tokens)
-      if (wake_kind==='autonomous'&&counts.autonomous_wakes >= (budgetPolicy.daily_wake_limit ?? 18) || !token_exempt&&wake_kind!=='manual'&&counts.automatic_tokens + counts.automatic_reserved_tokens + estimated_tokens > (budgetPolicy.daily_token_limit ?? 300000)) return { allowed: false, reason: 'budget' }
+      if (wake_kind==='autonomous'&&counts.autonomous_wakes >= (budgetPolicy.daily_wake_limit ?? 18)) return { allowed: false, reason: 'budget' }
       const meta = { schema_version: 1, record_type: 'model_reservation', platform, kind, day: date,
         reserved_tokens: estimated_tokens, reservation_open: true, actual_known: false, actual_tokens: 0,
         charged_tokens: 0, wake_charge: 1, wake_kind, ...(token_exempt?{token_exempt:true}:{}), started: false, lease_until: at + (policy.batching?.lease_ms ?? 900000) }

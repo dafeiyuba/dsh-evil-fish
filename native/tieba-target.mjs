@@ -5,6 +5,24 @@ export const TIEBA_REPLY_INTENTS=Object.freeze(['answer','chat','share','joke'])
 export const TIEBA_REPLY_INTENT_GUIDE='回复可选target.intent=answer/chat/share/joke声明答疑/接话/分享/玩梗；intent只放target内部，不放工具顶层。关闭答疑时明确answer会被拦截，未声明沿用兼容行为。这是用途声明，不是语义识别。'
 export const tiebaDeclaredAnswerAllowed=(config,target)=>target?.intent!=='answer'||config?.permissions?.answer_questions!==false
 
+export function tiebaConversationCoordinates(value){
+  const found=/^thread:([1-9]\d*)(?::([1-9]\d*))?$/.exec(String(value??''))
+  return found?{thread_id:found[1],parent_post_id:found[2]??null}:null
+}
+
+export function tiebaThreadScope(thread_id,current_thread_id){
+  if(typeof thread_id!=='string'||!/^[1-9]\d*$/.test(thread_id))return 'unknown_thread'
+  if(typeof current_thread_id!=='string'||!/^[1-9]\d*$/.test(current_thread_id))return 'known_thread'
+  return thread_id===current_thread_id?'same_thread':'other_thread'
+}
+
+export function tiebaThreadLabel(location,current_thread_id){
+  const scope=tiebaThreadScope(location?.thread_id,current_thread_id)
+  if(scope==='unknown_thread')return '原帖未定位'
+  const prefix={same_thread:'本帖',other_thread:'他帖',known_thread:'原帖'}[scope]
+  return prefix+' '+location.thread_id+(location.parent_post_id?'，楼层 '+location.parent_post_id:'')
+}
+
 export function tiebaBarRepliesIgnored(config,bar){
   if(!config?.ignored_reply_bars?.length||typeof bar!=='string'||!bar)return false
   let name
@@ -30,10 +48,17 @@ export function tiebaThreadReplyPaused(config,thread_id,now,source_at,{unknown_s
  * Incoming message envelopes also carry context; those fields are not valid
  * publication coordinates and must be corrected by the caller, not dropped. */
 export function assertTiebaActionTarget(kind,target){
-  const allowed=kind==='tieba.reply'?['bar','thread_id','post_id','sub_reply_id','reply_uid','reply_profile_id','target_name','asset_ids','emotes','intent']:kind==='tieba.post'?['bar','title','asset_ids','emotes','encrypt_replies']:['tieba.sign','tieba.follow','tieba.unfollow'].includes(kind)?['bar']:null
+  const allowed=kind==='tieba.reply'?['bar','thread_id','post_id','sub_reply_id','reply_uid','reply_profile_id','target_name','asset_ids','emotes','intent','mention']:kind==='tieba.post'?['bar','title','asset_ids','emotes','encrypt_replies','mention']:['tieba.sign','tieba.follow','tieba.unfollow'].includes(kind)?['bar']:null
   if(!allowed)throw new Error('未知贴吧发表操作')
   if(!isPlainObject(target)||Object.keys(target).some(key=>!allowed.includes(key)))throw new Error('动作包含未定义目标字段；'+kind+' 的target只允许 '+allowed.join('、')+'，不要复制来信的消息上下文字段')
   if(kind==='tieba.reply'&&Object.hasOwn(target,'intent')&&!TIEBA_REPLY_INTENTS.includes(target.intent))throw new Error('贴吧回复intent只能为answer/chat/share/joke；未声明时请省略此字段')
+  if(Object.hasOwn(target,'mention')){
+    const mention=target.mention
+    if(!isPlainObject(mention)||Object.keys(mention).length!==2||
+      typeof mention.uid!=='string'||!(/^[1-9]\d{0,19}$/).test(mention.uid)||
+      typeof mention.profile_id!=='string'||mention.profile_id.length>240||!(/^tb\.1\.[a-z0-9_.%-]+$/i).test(mention.profile_id))throw new Error('艾特需要真实账号的UID和主页标识')
+    if(target.post_id||target.sub_reply_id||target.reply_uid||target.reply_profile_id||target.target_name)throw new Error('新楼艾特不能与楼中楼回复坐标混用')
+  }
   if(kind==='tieba.post'&&Object.hasOwn(target,'encrypt_replies')&&target.encrypt_replies!==true)throw new Error('encrypt_replies 只接受 true')
   if(Object.hasOwn(target,'asset_ids')&&(!Array.isArray(target.asset_ids)||target.asset_ids.length>1||target.asset_ids.some(id=>typeof id!=='string'||!/^asset:[a-f0-9]{64}$/.test(id))))throw new Error('贴吧配图必须使用完整的原生asset_ref（asset:加64位哈希），最多一张；请从素材列表复制，不传裸哈希、路径或网址')
 }

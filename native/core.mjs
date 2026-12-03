@@ -1,11 +1,15 @@
+import {NativeTiebaModeration} from './tieba-moderation.mjs'
+import {reviewTiebaBlacklist,tiebaBlacklistAccount} from './tieba-blacklist.mjs'
 /** The native composition root. The bootstrap supplies an already-open v3 store; there is no legacy fallback. */
 import {createHash,randomUUID} from 'node:crypto'
+import {setImmediate as yieldToIO} from 'node:timers/promises'
 import {NativeStore} from './store.mjs'
 import {NativeAssets} from './assets.mjs'
 import {NativeExpressionLibrary} from './expression-library.mjs'
 import {NativeSecrets} from './secrets.mjs'
 import {NativeResources} from './resources.mjs'
 import {NativeImageDescription} from './image-description.mjs'
+import {NativeDialogueStyleStudy} from './dialogue-style-study.mjs'
 import {NativePortable} from './portable.mjs'
 import {NativeProfileService} from './profile-service.mjs'
 import {NativePeople} from './people.mjs'
@@ -19,12 +23,26 @@ import {NativeReferences} from './references.mjs'
 import {NativeLearning} from './learning.mjs'
 import {NativeLearningLoop} from './learning-loop.mjs'
 import {NativeLearningRuntime} from './learning-runtime.mjs'
+import {NativePlatformWindows} from './platform-windows.mjs'
 import {NativeReplyLearning} from './reply-learning.mjs'
+import {NativeInterests} from './interests.mjs'
+import {readNativeActionRecall,readNativeTiebaSelfRecall} from './action-recall.mjs'
+import {readTiebaAccountHistory} from './tieba-sign-state.mjs'
+import {publicTiebaPeerContext} from './tieba-incoming.mjs'
+import {canonicalBar} from './tieba-atmosphere.mjs'
+import {nativeReplyFeedbackSummaries} from './reply-feedback.mjs'
+import {nativeSelfActionContext,nativeIncomingSelfActionEvidence,nativeCurrentSelfActionEvidence,renderNativeSelfActionEvidence} from './self-action-evidence.mjs'
+import {hasIncompleteNativeTurnAction,reconcileNativeSelfActionOutput} from './self-action-output.mjs'
+import {NativeCommitments} from './commitments.mjs'
+import {NativeCommitmentRuntime} from './commitment-runtime.mjs'
 import {NativeMood} from './mood.mjs'
 import {NativeHormone} from './hormone.mjs'
 import {NativeAffectRuntime} from './affect.mjs'
 import {NativeSpeech} from './speech.mjs'
 import {NativeQQ} from './qq.mjs'
+import {NativePersonaAutoEdit} from './persona-auto-edit.mjs'
+import {QQ_DEFAULT_MUTE_SECONDS} from './qq-moderation.mjs'
+import {qqPublicationCanRead,qqPublicationMatches} from './qq-publication.mjs'
 import {NativeSessionNames} from './session-names.mjs'
 import {NativeBilibili} from './bilibili.mjs'
 import {NativeTieba} from './tieba.mjs'
@@ -35,6 +53,9 @@ import {NativeTiebaDiagnostics} from './tieba-diagnostics.mjs'
 import {NativeSocial,isQQModeration,normalizeQQModerationTarget,qqModerationAuthorized} from './social.mjs'
 import {NativeActivity} from './activity.mjs'
 import {NativeScheduledRounds} from './scheduled-rounds.mjs'
+import {NativeScheduledReplies} from './scheduled-replies.mjs'
+import {clearDueTiebaOperatorPrivacy} from './tieba-public-events.mjs'
+import {historyStart,inHistoryWindow} from './history-window.mjs'
 import {NativeSchoolSchedule} from './school-schedule.mjs'
 import {NativeMoneyBudget} from './money-budget.mjs'
 import {effectiveActivityPolicy,restoreExpiredBudgetOverrides} from './budget-override.mjs'
@@ -43,10 +64,11 @@ import {createNativeSessionController,NativeSessionRunner} from './session-runne
 import {installNativeRuntimeHooks} from './runtime-hooks.mjs'
 import {installNativeAdminApi} from './admin-api.mjs'
 import {installNativeTools} from './tools.mjs'
-import {NATIVE_WORKSPACE_IDS} from './defaults.mjs'
+import {NATIVE_WORKSPACE_IDS,migrateNativeMediaPreference} from './defaults.mjs'
 import {isPlainObject,stringifyJson} from './contracts.mjs'
 import {shanghaiTime,valleyDecision} from '../policy.mjs'
 import {withRunScope,assertRunActive} from './run-scope.mjs'
+import {rawText,redactText} from './memory-rules.mjs'
 
 const installed=new WeakMap(),resourcesOwners=new WeakMap(),hash=value=>createHash('sha256').update(value).digest('hex')
 const sidOf=exec=>exec?.agent?.session?.header?.id??exec?.agent?.session?.id??exec?.session?.header?.id??exec?.session?.id??''
@@ -75,53 +97,70 @@ class NativeCore{
     const session_names=new NativeSessionNames({store,ctx,now,enabled:()=>this.leader&&!this.audit_only&&!this.closed,resolve_group:id=>qq?.connection?.connected?qq._readCall('get_group_info',{group_id:id}):null})
     const dshModel=()=>service(ctx,'agentDefaultModel')?.currentSelection()
     this.dshModel=dshModel
-    const controller=createNativeSessionController(ctx,{resources,sdk:options.sdk,session_names,default_model:dshModel,scope_tools:(agent,active,content)=>active?this.hooks?.scopeTools(agent,content):this.hooks?.releaseTools(agent),resolve_images:input=>this._qqInputImages(input),resolve_activity_images:input=>this._publicInputImages(input)})
+    const controller=createNativeSessionController(ctx,{resources,sdk:options.sdk,session_names,default_model:dshModel,scope_tools:(agent,active,content)=>active?this.hooks?.scopeTools(agent,content):this.hooks?.releaseTools(agent),resolve_images:input=>this._qqInputImages(input),resolve_activity_images:input=>this._publicInputImages(input),
+      platform_parent:input=>platform_windows.parent(input),platform_window_enabled:platform=>platform_windows.enabled(platform)})
+    const platform_windows=new NativePlatformWindows({store,ctx,controller,resources})
     let runner,social
     const money=new NativeMoneyBudget({store,now})
     const activity=new NativeActivity({store,now,money_budget:money,dsh_model:dshModel,model_gate:(task,cache)=>this._incomingModelGate(task,cache),
       token_budget_exempt:task=>task.target.maintenance_kind==='people'&&this._maintenanceCapability({kind:task.kind,tasks:[task]})?.kind==='people',
       background_model:batch=>!!this.services?.memory_consolidation.capability(batch)||this._maintenanceCapability(batch)?.kind==='people',runner:(batch,controls)=>this._runModel(batch,controls),publication_runner:(batch,controls)=>this.leader&&!this.audit_only&&!this.closed?social.publicationRunner(batch,controls):{status:'not_started',retry:true,reason:'当前实例没有渠道主租约'}})
-    qq=new NativeQQ({store,session_controller:controller,memory_runtime:memory,assets,credentials:secrets.bind('qq'),now,connection_factory:options.qq_connection_factory,download:options.media_downloader,transcriber:resources.transcriber,card_renderer:resources.cardRenderer,logger:ctx.logger,money_budget:money,local_moderation_source:input=>this._localModerationSource(input)})
+    qq=new NativeQQ({store,session_controller:controller,memory_runtime:memory,assets,credentials:secrets.bind('qq'),now,connection_factory:options.qq_connection_factory,download:options.media_downloader,transcriber:resources.transcriber,card_renderer:resources.cardRenderer,logger:ctx.logger,money_budget:money,local_moderation_source:input=>this._localOwnerSource(input),
+      verify_self_action_text:(session_id,body)=>{const agent=controller.get(session_id);return agent?this.verifySelfActionOutput(body,this.context({agent}),'qq').text:body}})
     if(typeof resources.qqBridgeCacheReader==='function')qq.media.bindBridgeCacheReader(resources.qqBridgeCacheReader)
     const bilibili=new NativeBilibili({store,credentials:secrets.bind('bilibili'),assets,memory_runtime:memory,activity,fetcher:options.fetcher,now,learning,resource_runner:resources.resourceRunner,qr_render:options.qr_render,self_names:()=>[profiles.resolve('bilibili').name],websocket_factory:options.websocket_factory})
     const participation=new NativeSocialParticipation({store,now})
     const tieba=new NativeTieba({store,participation,credentials:secrets.bind('tieba'),assets,memory_runtime:memory,activity,fetcher:options.fetcher,now})
     const scheduled_rounds=new NativeScheduledRounds({store,activity,platforms:{tieba,bilibili},schedule:()=>service(ctx,'schedule'),current_agent:id=>service(ctx,'agents')?.get(id),owner_entity_id:()=>this._ownerEntity(),now})
     social=new NativeSocial({store,providers:{qq,bilibili,tieba},memory_runtime:memory,activity,now})
+    const scheduled_replies=new NativeScheduledReplies({store,tieba,social,activity,schedule:()=>service(ctx,'schedule'),current_agent:id=>service(ctx,'agents')?.get(id),owner_entity_id:()=>this._ownerEntity(),now})
+    social.verifyScheduledPublication=action=>scheduled_replies.verifyQueuedPublication(action)
     // Enforce the process/audit authority at the common final network gate too,
     // including NativeQQ's automatic final answer, recalls and deferred flush.
     const sharedSendGate=social.before_send.bind(social)
-    social.before_send=action=>{this.assertMutable();if(!this.leader)throw new Error('当前实例没有渠道主租约，网络发送尚未开始');return sharedSendGate(action)}
+    social.before_send=action=>{this.assertMutable();if(!this.leader)throw new Error('当前实例没有渠道主租约，网络发送尚未开始');scheduled_replies.assertPublication(action);return sharedSendGate(action)}
     const sign_scheduler=new NativeTiebaSignScheduler({store,social,tieba,now,enabled:()=>this.started&&this.leader&&!this.audit_only&&!this.closed})
     this.workspace_ids={...NATIVE_WORKSPACE_IDS,...options.workspace_ids}
     this.homeWorkspacePath=resources.workspace(this.workspace_ids.main)
-    runner=new NativeSessionRunner({store,controller,qq,money_budget:money,workspace_ids:this.workspace_ids,now,context_resolver:(batch,base)=>this._runnerContext(batch,base),memory_sources:(batch,context)=>this._maintenanceSources(batch,context),maintenance_binding:batch=>this._maintenanceBinding(batch)})
+    runner=new NativeSessionRunner({store,controller,qq,money_budget:money,workspace_ids:this.workspace_ids,now,context_resolver:(batch,base)=>this._runnerContext(batch,base),memory_sources:(batch,context)=>this._maintenanceSources(batch,context),maintenance_binding:batch=>this._maintenanceBinding(batch),platform_worker:batch=>platform_windows.openWorker(batch),prepare_platform_turn:(session,position)=>platform_windows.startWorkerTurn(session,position)})
+    const interests=new NativeInterests({store,now,enabled:()=>this.started&&!this.audit_only&&!this.closed&&!store.readOnly,getTask:sid=>runner.task(sid),allowMemory:(context,mode)=>memory._policy(context,mode)})
     const image_description=new NativeImageDescription({store,llm:service(ctx,'llm'),
       selected:sessionId=>(controller.get(sessionId)??service(ctx,'agents')?.get?.(sessionId))?.model?.current?.()??dshModel()})
     const school=new NativeSchoolSchedule({store,runtime_root:resources.runtime,schedule:()=>service(ctx,'schedule'),
       enabled:()=>this.started&&this.leader&&!this.audit_only&&!this.closed,now,
       dsh_model:dshModel,llm:service(ctx,'llm'),profile_name:()=>profiles.ownProfile('main').name})
     const learning_loop=new NativeLearningLoop({store,now}),reply_learning=new NativeReplyLearning({store,now})
-    const learning_runtime=new NativeLearningRuntime({store,loop:learning_loop,legacy:learning,memory,reply_learning,now,enabled:()=>!this.audit_only&&!this.closed,resolve_context:exec=>this.context(exec),get_task:id=>runner.task(id)})
+    const persona_auto_edit=new NativePersonaAutoEdit({store,profiles,replyLearning:reply_learning,llm:service(ctx,'llm'),selected:dshModel,money,now,
+      enabled:()=>this.started&&this.leader&&!this.audit_only&&!this.closed})
+    const learning_runtime=new NativeLearningRuntime({store,loop:learning_loop,legacy:learning,memory,reply_learning,profiles,now,enabled:()=>!this.audit_only&&!this.closed,resolve_context:exec=>this.context(exec),get_task:id=>runner.task(id)})
     const expression_library=new NativeExpressionLibrary({store,assets,now})
     const memory_consolidation=new NativeMemoryConsolidation({store,memory:memory.memory,activity,holder_id:this.holder_id,is_leader:()=>this.leader&&!this.audit_only&&!this.closed,is_idle:input=>this._memoryIdle(input),resolve_source:evidence=>resolveNativeMemorySource({store,evidence}),now})
     memory.attachLearningLoop(learning_loop)
     this.people_summary_capability=Symbol('native-people-summary')
     const people_summary=new NativePeopleSummary({store,people,profiles,activity,now,read_source:(input,context)=>readNativePeopleSource({store,people},input,context),issue_task:task=>this._issueMaintenance('people',task),background_capability:this.people_summary_capability})
     const portability=new NativePortable({store,assets,secrets,now,assert_quiescent:()=>resources.assertQuiescent()})
-    const persona_export=new NativePersonaExport({store,profiles,now}),tieba_diagnostics=new NativeTiebaDiagnostics({now,getStatus:()=>tieba.status({refresh:false}),getPorts:()=>({sdk_hooks:!!this.hooks,native_tools:!!this.toolRegistration,agent_registry:['create','resume','get'].every(key=>typeof service(ctx,'agents')?.[key]==='function'),image_attachments:typeof service(ctx,'attachments')?.saveImages==='function',admin_routes:!!this.admin}),getSettings:()=>({...store.getDocument('tieba')?.value.tieba,enabled:store.getDocument('tieba')?.value.enabled}),getAssetCounts:()=>({images:tieba.images({limit:1}).available_count}),getLearningFlags:()=>({enabled:store.getDocument('learning')?.value.enabled===true,loop_enabled:learning_loop._config().enabled,bar_style_enabled:store.getDocument('tieba')?.value.tieba?.learning?.bar_style_enabled===true,persona_evolution_enabled:store.getDocument('tieba')?.value.tieba?.learning?.persona_evolution_enabled===true})})
-    this.services={people_summary,sign_scheduler,expression_library,persona_export,tieba_diagnostics,memory_consolidation,image_description,store,resources,assets,secrets,profiles,people,memory,memory_runtime:memory,memory_store:memory.memory,references,learning,learning_loop,reply_learning,learning_runtime,mood,hormone,affect,speech,diary,qq,bilibili,tieba,participation,tieba_atmosphere:tieba.atmosphere,social,activity,scheduled_rounds,money,session_names,session_controller:controller,session_runner:runner,portability}
+    const persona_export=new NativePersonaExport({store,profiles,now}),tieba_diagnostics=new NativeTiebaDiagnostics({now,getStatus:()=>tieba.status({refresh:false}),getPorts:()=>({sdk_hooks:!!this.hooks,native_tools:!!this.toolRegistration,agent_registry:['create','resume','get'].every(key=>typeof service(ctx,'agents')?.[key]==='function'),image_attachments:typeof service(ctx,'attachments')?.saveImages==='function',admin_routes:!!this.admin}),getSettings:()=>({...store.getDocument('tieba')?.value.tieba,enabled:store.getDocument('tieba')?.value.enabled}),getAssetCounts:()=>({images:tieba.images({limit:1}).available_count}),getLearningFlags:()=>({enabled:store.getDocument('learning')?.value.enabled===true,loop_enabled:learning_loop._config().enabled,bar_style_enabled:store.getDocument('tieba')?.value.tieba?.learning?.bar_style_enabled===true})})
+    this.services={persona_auto_edit,people_summary,sign_scheduler,expression_library,persona_export,tieba_diagnostics,memory_consolidation,image_description,store,resources,assets,secrets,profiles,people,memory,memory_runtime:memory,memory_store:memory.memory,references,learning,learning_loop,reply_learning,learning_runtime,mood,hormone,affect,speech,diary,qq,bilibili,tieba,participation,tieba_atmosphere:tieba.atmosphere,social,activity,scheduled_rounds,scheduled_replies,money,session_names,session_controller:controller,session_runner:runner,portability}
     this.services.school=school
+    this.services.platform_windows=platform_windows
+    this.services.dialogue_style_study=new NativeDialogueStyleStudy({llm:service(ctx,'llm'),selected:dshModel,money})
+    this.services.interests=interests
+    this.researchTurns=new WeakMap()
+    this.researchRunning=false
+    this.drawingTurns=new WeakMap()
+    this.drawingRunning=false
+    this.services.commitments=new NativeCommitments({store,home_workspace_id:this.workspace_ids.main,now})
+    this.services.commitment_runtime=new NativeCommitmentRuntime({service:this.services.commitments,now,warn:error=>this._warn(error)})
     session_names.attach()
     for(const platform of ['main','qq','bilibili','tieba'])if(!store.getPersonaProfile('persona-'+platform))this._warn('原生'+platform+'人设缺失，不用其他稿冒充')
     this._install()
   }
   async _publicInputImages({session_id,source}){
-    const task=this.services.session_runner.task(session_id)
+    const task=this.services.session_runner.pendingTask(session_id)
     if(!task||!['tieba','bilibili'].includes(task.batch.platform)||task.batch.kind!=='activity.incoming')return {images:[],unavailable:[]}
     const platform=task.batch.platform
     if(source.activity_task_id!==task.batch.id||source.request_id!==task.request_id||this.services.session_controller.get(session_id)?.session!==task.session)throw new Error('平台图片来源与当前真实任务不符')
-    const sources=[],omitted=[]
+    const sources=[],omitted=[],backgroundImages=new Map(),history_since=historyStart(this.store)
     for(const row of task.batch.tasks){
       const target=row.target,evidence=row.source_evidence_id?this.store.db.prepare('SELECT platform,conversation_id,actor_uid,direction,source_type FROM evidence WHERE id=?').get(row.source_evidence_id):null
       let envelope;try{envelope=JSON.parse(row.metadata?.public_context??'null')}catch{}
@@ -131,20 +170,37 @@ class NativeCore{
       if(!images.length)continue
       if((target.channel??'comment')!=='comment'||!evidence||evidence.platform!==platform||evidence.direction!=='in'||evidence.source_type!=='user'||evidence.actor_uid!==target.actor_uid||evidence.conversation_id!==target.conversation_id)throw new Error('平台图片缺少本条真实来信归属')
       for(const image of images){
+        if(platform==='tieba'&&image?.source_role){
+          const {source_role:role,source_message_id:id}=image
+          const topic=envelope.thread_context?.topic,quotes=envelope.quoted_context?.records??[]
+          const record=role==='topic'?topic:role==='parent'||role==='quote'?quotes.find(row=>row.source_id===id):null
+          if(!inHistoryWindow(record?.source_at,history_since))continue
+          const child=role==='quote'&&!!target.sub_reply_id
+          if(!record||record.verification!=='server_read'||record.thread_id!==target.thread_id||record.source_id!==id||record.author_uid!==image.author_uid||image.thread_id!==target.thread_id||id===target.source_message_id||
+            (role==='topic'&&(record.floor!==1||record.author_uid!==envelope.source_context?.topic_author_uid))||
+            (role==='parent'&&(!target.sub_reply_id||id!==target.post_id||record.author_uid!==envelope.source_context?.parent_author_uid))||
+            (role==='quote'&&id===target.post_id)||
+            (child?(record.parent_post_id!==target.post_id||image.post_id!==target.post_id||image.sub_reply_id!==id):(image.post_id!==id||image.sub_reply_id)))throw new Error('贴吧上下文图片作者或楼层与本条来信不符')
+          backgroundImages.set(id,{topic:'主楼配图',parent:'父楼配图',quote:'引用配图'}[role])
+          sources.push(image)
+          continue
+        }
         if(!isPlainObject(image)||image.author_uid!==target.actor_uid||(platform==='tieba'?(image.thread_id!==target.thread_id||image.post_id!==target.post_id||(image.sub_reply_id??'')!==(target.sub_reply_id??'')||image.source_message_id!==target.source_message_id):(image.object_id!==target.object_id||image.object_type!==target.object_type||image.root_reply_id!==target.root_reply_id||image.parent_reply_id!==target.parent_reply_id||image.source_message_id!==target.parent_reply_id)))throw new Error('平台图片作者或楼层与本条来信不符')
         sources.push(image)
       }
     }
     if(!sources.length)return {images:[],unavailable:omitted}
-    const result=await withRunScope({...task.controls,now:this.now},()=>this.services[platform].inputImages({sources,session_id,limit:2}))
+    const result=await withRunScope({...task.controls,now:this.now},()=>this.services[platform].inputImages({sources:sources.slice(0,20),session_id,limit:backgroundImages.size?3:2}))
     const images=[];let total=0
     for(const image of result.images){
       if(total+image.bytes.length>12*1024*1024){omitted.push(image.name);continue}
       total+=image.bytes.length
       const visual=await this.services.image_description.describe({session_id,asset_ref:image.asset_ref,bytes:image.bytes,media_type:image.media_type,signal:task.controls.signal})
-      images.push({...image,...(visual.description?{description:visual.description}:{}),...(visual.unavailable?{description_unavailable:String(visual.unavailable).slice(0,240)}:{})})
+      const background=backgroundImages.get(image.source?.source_message_id)
+      images.push({...image,...(background?{name:background+'·'+image.source.author_uid+'·'+image.source.source_message_id}:{}),...(visual.description?{description:visual.description}:{}),...(visual.unavailable?{description_unavailable:String(visual.unavailable).slice(0,240)}:{})})
     }
-    return {images,unavailable:[...omitted,...result.unavailable.map(row=>'来信'+row.source_message_id+'第'+(row.part_index+1)+'张图片加载失败'),...(result.omitted?['另有'+result.omitted+'张图片未在本轮直接附图']:[])]}
+    const imageOmissions=(result.omitted??0)+Math.max(0,sources.length-20)
+    return {images,unavailable:[...omitted,...result.unavailable.map(row=>(backgroundImages.get(row.source_message_id)??'来信')+row.source_message_id+'第'+(row.part_index+1)+'张图片加载失败'),...(imageOmissions?['另有'+imageOmissions+'张图片未在本轮直接附图']:[])]}
   }
   async _qqInputImages({session_id,source}){
     const qq=this.services.qq,job=qq._job(source?.inbound_id)
@@ -173,6 +229,8 @@ class NativeCore{
     if(!this._inHomeWorkspace(agent))return null
     if(['qq','bilibili','tieba'].includes(context.platform))return context.platform
     const sid=sidOf({agent}),controller=this.services.session_controller
+    const fixed=agent?.session?.header?.origin===undefined&&this.services.platform_windows.platformOf(sid)
+    if(fixed)return fixed
     const stage=controller.get(sid)===agent?controller.metadata(sid)?.platform:null
     return ['qq','bilibili','tieba'].includes(stage)?stage:'main'
   }
@@ -185,7 +243,7 @@ class NativeCore{
     if(this.options.operator_authorizer&&this.options.operator_authorizer({agent:exec.agent,binding,owner_entity_id:entity_id})!==true)return base
     const previous=this.store.getPlatformIdentity('harness','local-owner');if(previous&&(previous.entity_id!==entity_id||previous.role!=='owner'))return base
     if(!previous){if(this.store.readOnly)return base;this.store.upsertPlatformIdentity({namespace:'harness',platform_uid:'local-owner',entity_id,role:'owner',display_name:this.store.getEntity(entity_id).display_name})}
-    this.operatorTurns.set(sid,{agent:exec.agent,message_id:binding.source_message_id})
+    this.operatorTurns.set(sid,{agent:exec.agent,message_id:binding.source_message_id,text:binding.source_text??''})
     return {...base,actor_uid:'local-owner',actor_entity_id:entity_id,owner_authorized:true}
   }
   // A source label/old evidence ID is insufficient: require this operational
@@ -197,10 +255,24 @@ class NativeCore{
     if(job?.kind!=='qq.turn'||job.status!=='running'||job.metadata.source_consumed!==true||job.target.session_id!==sid||job.target.conversation_id!==chat||String(job.target.turn_id)!==String(turn.turn_id)||job.metadata.actor?.evidence_id!==id||inbound?.kind!=='qq.inbound'||inbound.status!=='running'||inbound.target.session_id!==sid||inbound.target.conversation_id!==chat||String(inbound.metadata.assigned_turn)!==String(turn.turn_id)||inbound.source_evidence_id!==id||inbound.metadata.evidence_id!==id||inbound.metadata.actor_uid!==context.actor_uid||inbound.metadata.actor_entity_id!==context.actor_entity_id)return null
     if(!proof||proof.platform!=='qq'||proof.conversation_id!==chat||proof.actor_uid!==context.actor_uid||proof.actor_entity_id!==context.actor_entity_id||proof.direction!=='in'||proof.source_type!=='user'||proof.source?.kind!=='user'||proof.source?.pipeline!=='trusted-human-inbound'||proof.source_message_id!==inbound.metadata.source_message_id||!identity||identity.entity_id!==context.actor_entity_id||identity.role==='account'||context.actor_uid===s.qq.self_uid||proof.text==='[媒体消息]'||!proof.text.trim()||['rejected','unknown'].includes(proof.status))return null
     const events=agent.session.snapshotEvents?.(agent.session.inheritedEventCount??0);if(!Array.isArray(events))return null
-    let committed=false;for(const event of [...events].reverse()){if(event.type==='turn/start')break;if(event.type!=='user/message')continue;const message=event.data?.message??event.data,source=message?.source;if(typeof message?.id==='string'&&source?.kind==='plugin:companion-qq'&&source.inbound_id===turn.inbound_id&&source.humanEvidenceId===id&&source.actor_uid===context.actor_uid&&source.conversation_id===chat){committed=true;break}}
-    return committed?Object.freeze({platform:'qq',conversation_id:chat,session_id:sid,actor_uid:context.actor_uid,actor_entity_id:context.actor_entity_id,allow_current_feedback:true,bound_evidence_ids:Object.freeze([id])}):null
+    let committed=false,mixed_source=false
+    for(const event of [...events].reverse()){
+      if(event.type==='turn/start')break
+      if(event.type!=='user/message')continue
+      const message=event.data?.message??event.data,source=message?.source
+      if(source?.kind==='user'){mixed_source=true;continue}
+      if(source?.kind!=='plugin:companion-qq')continue
+      if(source.actor_uid!==context.actor_uid||source.conversation_id!==chat){mixed_source=true;continue}
+      if(typeof message?.id==='string'&&source.inbound_id===turn.inbound_id&&source.humanEvidenceId===id)committed=true
+    }
+    return committed?Object.freeze({platform:'qq',conversation_id:chat,session_id:sid,actor_uid:context.actor_uid,actor_entity_id:context.actor_entity_id,allow_current_feedback:true,single_actor:!mixed_source,bound_evidence_ids:Object.freeze([id])}):null
   }
-  _localModerationSource({session_id}={}){
+  _qqGroupOperator(context,bound){
+    const qq=this.services.qq
+    return bound?.single_actor===true&&context.conversation_id?.startsWith('group:')===true&&qq.settings().qq?.access?.owner_group_tools===true
+      &&qq._configuredPublicationOwner(context.actor_uid,context.conversation_id)
+  }
+  _localOwnerSource({session_id}={}){
     if(typeof session_id!=='string')return null
     const local=this.operatorTurns.get(session_id),s=this.services,agent=local?.agent,owner=this._ownerEntity()
     if(!agent||!owner||s.qq.chatForSession(session_id)||s.session_runner.task(session_id))return null
@@ -218,13 +290,10 @@ class NativeCore{
   }
   _moderationRequest(exec,context){
     if(context.autonomous===true||!['qq','harness'].includes(context.platform))return null
-    const cfg=this.store.getDocument('qq')?.value.qq??{},policy=cfg.moderation??{}
-    if(policy.enabled!==true||context.platform==='harness'&&policy.allow_local_owner!==true)return null
-    const sid=sidOf(exec),s=this.services,source=context.platform==='qq'?s.qq.moderationSource?.(sid,{agent:exec?.agent}):this._localModerationSource({session_id:sid})
+    const sid=sidOf(exec),s=this.services,source=context.platform==='qq'?s.qq.moderationSource?.(sid,{agent:exec?.agent}):this._localOwnerSource({session_id:sid})
     if(!source||source.platform!==context.platform||source.session_id!==sid||source.actor_uid!==context.actor_uid)return null
-    if(context.platform==='qq'&&!(cfg.access?.admin_uids??[]).includes(source.actor_uid)||context.platform==='harness'&&policy.allow_local_owner!==true)return null
     const request=s.qq.moderation.request(source)
-    if(!request||!(policy.allowed_group_uids??[]).includes(request.conversation_id.replace(/^group:/,''))||request.duration_seconds>(policy.max_duration_seconds??2592000))return null
+    if(!request||!s.qq.allowsModerationGroup(request.conversation_id)||source.conversation_id.startsWith('group:')&&request.conversation_id!==source.conversation_id)return null
     return {source,request}
   }
   _moderationContext(exec,context){
@@ -235,7 +304,7 @@ class NativeCore{
   }
   _moderationLookupAllowed(context,operation,args={}){
     const request=context.moderation_lookup
-    return context.platform==='qq'&&['members','moderation_target'].includes(operation)&&!!request&&(operation==='moderation_target'||args.query===request.member_selector)&&(args.conversation_id??request.conversation_id)===request.conversation_id
+    return ['qq','harness'].includes(context.platform)&&['members','moderation_target'].includes(operation)&&!!request&&(operation==='moderation_target'||args.query===request.member_selector)&&(args.conversation_id??request.conversation_id)===request.conversation_id
   }
   _qqModerationLookupAllowed(exec){
     return exec.name==='companion_read'&&(exec.arguments?.platform??'qq')==='qq'&&this._moderationLookupAllowed(this.context(exec),exec.arguments?.operation,exec.arguments?.args)
@@ -251,22 +320,43 @@ class NativeCore{
     if(exec.name==='companion_read')return (exec.arguments?.platform??'qq')==='qq'&&(['groups','members'].includes(exec.arguments?.operation)||['history','recent'].includes(exec.arguments?.operation)&&qq.managementAuthority(context,{conversation_id:exec.arguments?.args?.conversation_id}))
     return exec.name==='companion_action'&&exec.arguments?.kind==='qq.send'&&qq.managementAuthority(context,exec.arguments?.target)
   }
+  _qqPublicationAllowed(exec){
+    if(!['companion_read','companion_action'].includes(exec.name))return false
+    const command=this.context(exec).qq_publication,args=exec.arguments
+    if(exec.name==='companion_read')return qqPublicationCanRead(command,args?.platform,args?.operation,args?.args)
+    return qqPublicationMatches(command,args?.kind,args?.target)
+  }
   context(exec){
     const sid=sidOf(exec),s=this.services,agent=exec?.agent,resolved=this.hooks?.context(exec)??{session_id:sid,platform:'harness',conversation_id:'',owner_authorized:false},task=s.session_runner.task(sid),chat=s.qq.chatForSession(sid),local=this.operatorTurns.get(sid)
-    const stage=this.hooks?this.hooks.platform(agent):this._personaPlatform(agent,resolved)
-    const persona_platform=stage&&s.profiles.enabled(stage)?stage:null
+    const persona_platform=this.hooks?this.hooks.platform(agent):this._personaPlatform(agent,resolved)
     const context={...resolved,session_id:sid,include_secret:false,can_manage:false,can_manage_qq:false,can_moderate_group:false,autonomous:false,source_scope:'',allow_observe:false,persona_platform,default_platform:['qq','tieba','bilibili'].includes(resolved.platform)?resolved.platform:'system'}
     if(task){if(s.session_controller.get(sid)!==agent)throw new Error('SDK Agent引用与活动会话不一致');if(task.input_bound&&task.user_committed){context.autonomous=true;context.task_id=task.batch.id;context.round_id=task.batch.id;context.source_scope='activity:'+task.batch.id;context.allow_observe=true;const cap=this._maintenanceCapability(task.batch);if(cap)context.can_manage=false}}
-    else if(chat){const turn=s.qq.turns.get(sid),bound=this._currentQQAuthority(exec,context);if(bound){context.task_id=turn.id;context.round_id=turn.id;context.source_scope='qq:'+turn.id;context.allow_observe=true;context.allow_current_feedback=true;context.bound_evidence_ids=[...bound.bound_evidence_ids];context.can_manage=resolved.owner_authorized===true&&chat.startsWith('private:')&&s.qq.isTurnAdmin(sid)}else{context.owner_authorized=false;context.allow_observe=false}}
+    else if(chat){
+      const turn=s.qq.turns.get(sid),bound=this._currentQQAuthority(exec,context)
+      if(bound){
+        context.task_id=turn.id;context.round_id=turn.id;context.source_scope='qq:'+turn.id
+        context.allow_observe=true;context.allow_current_feedback=true;context.bound_evidence_ids=[...bound.bound_evidence_ids]
+        context.can_manage=resolved.owner_authorized===true&&chat.startsWith('private:')&&s.qq.isTurnAdmin(sid)
+        if(this._qqGroupOperator(context,bound)){
+          context.can_manage=true
+          context.qq_group_operator=Object.freeze({actor_uid:bound.actor_uid,conversation_id:chat,inbound_id:turn.inbound_id,turn_id:turn.id})
+        }
+      }else{context.owner_authorized=false;context.allow_observe=false}
+    }
     else if(local?.agent===agent){context.task_id='host:'+hash(local.message_id);context.round_id=context.task_id;context.source_scope='user:'+local.message_id;context.source_message_id=local.message_id;context.allow_observe=true;context.can_manage=resolved.owner_authorized===true}
     else{context.owner_authorized=false;context.actor_uid='';delete context.actor_entity_id}
     if(chat?.startsWith('private:')){const source=s.qq.moderationSource(sid,{agent});if(source){context.source_scope||=source.source_scope;if(s.qq.managementAuthority(context))context.can_manage_qq=true}}
+    if(chat&&!task){
+      const command=s.qq.publicationCommand(sid,agent)
+      if(command&&command.actor_uid===context.actor_uid){context.qq_publication=command;context.source_scope||=command.source_scope}
+    }
     const moderationRequest=this._moderationRequest(exec,context)
     if(moderationRequest)context.moderation_lookup=Object.freeze({...moderationRequest.request})
     const moderation=this._moderationContext(exec,context)
     if(moderation){context.can_moderate_group=true;context.moderation_intent=Object.freeze({...moderation.intent});context.source_scope||=moderation.source_scope}
     if(typeof exec?.callId==='string'&&context.source_scope)context.idempotency_key='sdk-call:'+hash(context.source_scope+'\0'+exec.callId)
     context.visibility=context.platform==='qq'?context.conversation_id?.startsWith('group:')?'conversation':'owner':['tieba','bilibili'].includes(context.platform)&&/^dm:/.test(context.conversation_id)?'conversation':context.platform==='harness'?'owner':'public'
+    context.in_home_workspace=this._inHomeWorkspace(agent)
     return context
   }
   async reconcileTieba(input={},context={}){
@@ -291,8 +381,184 @@ class NativeCore{
     if(typeof account_uid!=='string'||!(/^[1-9]\d{0,29}$/).test(account_uid)||account_uid!==this.services.participation._account())throw new Error('原来信账号未冻结或已换绑，不能为当前账号写入接话决定')
     return {platform:'tieba',account_uid,actor_uid:row.target.actor_uid,conversation_id:row.target.conversation_id,autonomous:true,owner_authorized:false,manual:row.metadata?.trigger==='manual',session_id:sid,task_id:task.batch.id,source_scope:'activity:'+task.batch.id,incoming_task_id:row.id,source_evidence_id:row.source_evidence_id}
   }
-  participation(input,exec){this.assertMutable();const {source_message_id,...decision}=input;return this.services.participation.decide(decision,this.participationAuthority(exec,input))}
+  moderationAvailable(agent){
+    const task=this.services.session_runner.task(sidOf({agent}))
+    return !!task?.batch?.tieba_moderation_rules?.length&&task.batch.platform==='tieba'&&task.batch.kind==='activity.incoming'
+  }
+  moderationCheckAvailable(agent){
+    const sid=sidOf({agent})
+    return this.started&&!this.closed&&!this.audit_only&&this.leader&&!this.store.readOnly&&
+      this.store.getDocument('settings')?.value.enabled!==false&&!!this.tieba_moderation?.extension()&&
+      this._inHomeWorkspace(agent)&&agent.session.header.origin===undefined&&
+      !this.services.session_runner.task(sid)&&!this.services.qq.chatForSession(sid)
+  }
+  moderationCheck(input,exec){
+    const sid=sidOf(exec)
+    if(!this.moderationCheckAvailable(exec?.agent)||this.operatorTurns.get(sid)?.agent!==exec.agent||!this._localOwnerSource({session_id:sid}))throw Error('只能在欧鲸鲸的家由本机主人在当前会话发起封禁核对')
+    return withRunScope({signal:exec.signal,now:this.now},()=>this.tieba_moderation.checkBan(input))
+  }
+  moderationAssess(input,exec){
+    this.assertMutable()
+    if(!this.moderationAvailable(exec.agent))throw Error('本轮没有已绑定的吧规审查')
+    const authority=this.participationAuthority(exec,input),trusted=this.services.participation._trusted(authority)
+    const task=this.services.session_runner.task(sidOf(exec)),bar=JSON.parse(trusted.task.target_json).bar
+    const rules_revision=task.batch.tieba_moderation_rules.find(row=>row.bar===bar)?.revision
+    return withRunScope({...task.controls,now:this.now},()=>this.tieba_moderation.assess(input,{...trusted,rules_revision}))
+  }
+  async participation(input,exec){
+    this.assertMutable()
+    const {source_message_id,...decision}=input
+    const {blacklist_auto,...result}=this.services.participation.decide(decision,this.participationAuthority(exec,input))
+    if(!blacklist_auto||!this.leader)return result
+    const task=this.services.session_runner.task(sidOf(exec))
+    const entry=await withRunScope({...task?.controls,now:this.now},()=>this.reviewPersonalTiebaBlacklist({...blacklist_auto,operation:'approve',automatic:true}))
+    return {...result,blacklist_status:entry.value.sync??entry.value.status}
+  }
+  reviewPersonalTiebaBlacklist(input){
+    return reviewTiebaBlacklist(this.store,input,{tieba:this.services.tieba,assertActive:()=>this.assertTiebaLeader()})
+  }
+  observeTiebaRelationship({source_message_id,...input},exec){
+    this.assertMutable()
+    const context=this.context(exec)
+    if(!this.services.memory._policy(context,'write'))throw Error('当前会话无法记录相处感受')
+    return this.services.participation.observeRelationship(input,this.participationAuthority(exec,{source_message_id}))
+  }
+  assertTiebaLeader(){
+    this.assertMutable()
+    const lease=this.store.getDocument('runtime-lease:channels')?.value
+    if(!this.leader||lease?.holder_id!==this.holder_id||lease.lease_until<=this._now())throw Error('请在当前贴吧渠道主实例操作')
+  }
+  tiebaSignatureAvailable(agent){
+    const task=this.services.session_runner.task(sidOf({agent}))
+    return this.started&&!this.closed&&!this.audit_only&&this.leader&&task?.batch.platform==='tieba'&&
+      task.batch.kind==='activity.explore'&&!task.batch.tasks.some(row=>row.target.no_publication===true)&&this.services.tieba.signatureAvailable()
+  }
+  updateTiebaSignature(signature,exec){
+    const task=this.services.session_runner.task(sidOf(exec))
+    if(!this.tiebaSignatureAvailable(exec.agent))throw Error('当前贴吧活动未获修改签名权限，或本日已修改')
+    return withRunScope({...task.controls,now:this.now},()=>this.services.tieba.updateSignature(signature,{assertActive:()=>this.assertTiebaLeader()}))
+  }
   learningAuthority(exec,authority=this.context(exec)){if(authority.session_id!==sidOf(exec))throw new Error('学习来源与当前SDK会话不一致');return this.services.learning_runtime.authority(exec,authority)}
+  _selfActionContext(agent){
+    if(!this.started||this.closed||!this._inHomeWorkspace(agent))return ''
+    const context=this.context({agent})
+    const task=this.services.session_runner.task(context.session_id)
+    if(task&&context.autonomous===true){
+      const scoped={store:this.store,context,home_workspace_id:this.workspace_ids.main}
+      if(task.batch.kind!=='activity.incoming')return renderNativeSelfActionEvidence(nativeCurrentSelfActionEvidence({...scoped,tasks:task.batch.tasks}))
+      const entries=[];let remaining=620
+      for(const row of task.batch.tasks){
+        const evidence=nativeIncomingSelfActionEvidence({...scoped,task:row})
+        if(!evidence)continue
+        const prefix='来信 '+(row.target.source_message_id??row.target.parent_reply_id??'当前私信')+'\n'
+        const summary=renderNativeSelfActionEvidence(evidence,Math.min(360,remaining-prefix.length))
+        if(summary){entries.push(prefix+summary);remaining-=prefix.length+summary.length+1}
+      }
+      return entries.join('\n')
+    }
+    const current=this.operatorTurns.get(context.session_id)
+    const query=current?.agent===agent?current.text:''
+    return nativeSelfActionContext({store:this.store,context,query,home_workspace_id:this.workspace_ids.main,now:this.now()})
+  }
+  _currentSelfActionEvidence(context){
+    if(!context.in_home_workspace||!context.source_scope)return null
+    const task=this.services.session_runner.task(context.session_id)
+    return nativeCurrentSelfActionEvidence({store:this.store,context,home_workspace_id:this.workspace_ids.main,tasks:task?.batch.tasks})
+  }
+  verifySelfActionOutput(body,context,platform=context.platform){
+    if(typeof body!=='string'||!/发|回|点赞|投币|分享|看|读|评论/u.test(body))return {text:body,corrections:[]}
+    const active=this.services.session_runner.task(context.session_id)
+    if(active?.batch.kind==='activity.incoming'&&active.batch.tasks.length!==1)return {text:body,corrections:[]}
+    try{
+      const evidence=this._currentSelfActionEvidence(context)
+      const only=evidence?.operations.length===1?evidence.operations[0]:null
+      const target=only?.kind==='tieba.post'?only.verification_target:undefined
+      return reconcileNativeSelfActionOutput(body,evidence,platform,target)
+    }catch(error){this._warn(error);return {text:body,corrections:[]}}
+  }
+  _selfActionStreamVerifier(session_id){
+    const agent=this.operatorTurns.get(session_id)?.agent
+    if(!agent||!this.started||this.closed)return undefined
+    if(!hasIncompleteNativeTurnAction(this._currentSelfActionEvidence(this.context({agent}))))return undefined
+    return text=>this.verifySelfActionOutput(text,this.context({agent}))
+  }
+  commitmentsAvailable(exec,{preview=false,context}={}){
+    return this.started&&!this.closed&&this.store.getDocument('settings')?.value.enabled!==false&&
+      this.services.commitment_runtime.available(context??this.context(exec),exec?.agent,{preview})
+  }
+  externalBackend(operation){
+    const router=service(this.ctx,'companionExternal')
+    if(typeof router?.resolve==='function')return router.resolve(operation)
+    const backend=service(this.ctx,'codexResearch')
+    return operation==='lookup'&&typeof backend?.lookup==='function'?backend.lookup.bind(backend):undefined
+  }
+  externalAvailable(operation,exec,{preview=false,context=this.context(exec)}={}){
+    if(!this.started||this.closed||this.audit_only||this.store.getDocument('settings')?.value.enabled===false||
+      !this.externalBackend(operation)||!exec?.agent||context.memory_only)return false
+    const task=this.services.session_runner.task(context.session_id)
+    if(operation==='draw'){
+      if(task)return false
+      if(context.platform==='qq')return context.owner_authorized===true&&context.source_scope.startsWith('qq:')
+      return context.in_home_workspace&&(preview||context.owner_authorized&&context.source_scope.startsWith('user:'))
+    }
+    if(task)return !task.done&&!task.maintenance_kind&&['activity.incoming','activity.explore'].includes(task.batch.kind)&&
+      ['tieba','bilibili'].includes(task.batch.platform)&&task.batch.tasks.every(item=>!item.target.no_publication&&!['dm','live'].includes(item.target.channel))&&
+      (preview||context.autonomous===true&&!!context.source_scope)
+    if(context.platform==='qq')return preview?!!this.services.qq.chatForSession(context.session_id):context.source_scope.startsWith('qq:')
+    return context.in_home_workspace&&(preview||context.owner_authorized&&context.source_scope.startsWith('user:'))
+  }
+  researchAvailable(exec,options){return this.externalAvailable('lookup',exec,options)}
+  drawingAvailable(exec,options){return this.externalAvailable('draw',exec,options)}
+  async research(question,exec){
+    const context=this.context(exec),lookup=this.externalBackend('lookup')
+    if(!this.researchAvailable(exec,{context})||typeof lookup!=='function')throw new Error('当前会话不可调用外部模型查公开资料')
+    const query=rawText(question,'公开查询问题',500,true).trim()
+    if(redactText(query)!==query||/[\0]|file:\/\/|\/(?:Users|home|private|var)\/|https?:\/\/(?:localhost|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)|(?:QQ号|手机号|群号|身份证号)\s*[:：=]?\s*\d{5,}/iu.test(query))throw new Error('问题含凭据、内网地址、本机路径或个人编号。请改写成与身份无关的公开问题。')
+    if(this.researchTurns.get(exec.agent)===context.source_scope)return {status:'already_requested',message:'这轮已经查过一次，按现有资料作答。'}
+    if(this.researchRunning)return {status:'busy',message:'Codex 正在处理另一个查询，按已有信息作答并说明未核实处。'}
+    const task=this.services.session_runner.task(context.session_id),signals=[exec.signal,task?.controls?.signal,AbortSignal.timeout(55000)].filter(Boolean)
+    const signal=AbortSignal.any(signals);signal.throwIfAborted()
+    this.researchRunning=true
+    this.researchTurns.set(exec.agent,context.source_scope)
+    try{return await lookup(query,{signal})}catch{
+      exec.signal?.throwIfAborted();task?.controls?.signal?.throwIfAborted()
+      return {status:'unavailable',message:'Codex 没能查完这次资料，按已有信息作答并说明未核实处。'}
+    }finally{this.researchRunning=false}
+  }
+  async generateImage(prompt,exec){
+    const context=this.context(exec),draw=this.externalBackend('draw'),attachments=service(this.ctx,'attachments')
+    if(!this.drawingAvailable(exec,{context})||typeof draw!=='function'||typeof attachments?.saveImages!=='function')throw new Error('当前会话的画图工具不可用')
+    const description=rawText(prompt,'画面描述',1600,true).trim()
+    if(redactText(description)!==description||/[\0]|file:\/\/|\/(?:Users|home|private|var)\//iu.test(description))throw new Error('画面描述含凭据或本机路径，请移除后再绘制')
+    if(this.drawingTurns.get(exec.agent)===context.source_scope)return {status:'already_requested',message:'这轮已请求生成一张图片。'}
+    if(this.drawingRunning)return {status:'busy',message:'正在生成另一张图片，请稍后再画。'}
+    const signal=AbortSignal.any([exec.signal,AbortSignal.timeout(240000)].filter(Boolean));signal.throwIfAborted()
+    this.drawingRunning=true
+    this.drawingTurns.set(exec.agent,context.source_scope)
+    try{
+      const image=await draw(description,{signal})
+      signal.throwIfAborted();this.assertMutable()
+      if(!(image?.bytes instanceof Uint8Array)||!['image/png','image/jpeg','image/webp'].includes(image.media_type))throw new Error('画图后端未返回有效图片')
+      const asset=this.services.assets.put({bytes:image.bytes,kind:'image',media_type:image.media_type,source_ref:'external-generated-image',visibility:'owner'})
+      const [attachment]=await attachments.saveImages([{data:image.bytes,mediaType:image.media_type,name:'欧鲸鲸生成图'}])
+      if(!attachment?.attachmentId)throw new Error('宿主未登记生成的图像附件')
+      return {status:'generated',asset_ref:asset.id,attachment}
+    }catch{
+      exec.signal?.throwIfAborted()
+      return {status:'unavailable',message:'本轮画图没有成功返回可显示的图片。'}
+    }finally{this.drawingRunning=false}
+  }
+  commitment(operation,input,exec){
+    const context=this.context(exec),{commitments,commitment_runtime:runtime}=this.services
+    if(!this.commitmentsAvailable(exec,{context}))throw new Error('约定只在欧鲸鲸的家由可信本机主人使用')
+    if(operation==='list')return runtime.list(input,context)
+    this.assertMutable()
+    if(operation==='prepare')return runtime.prepare(input,context,exec.agent.session,this._localOwnerSource({session_id:context.session_id}))
+    if(operation==='settle')return commitments.settle(input,context)
+    if(operation==='cancel')return commitments.cancel(input,context)
+    if(operation==='block')return commitments.block(input,context)
+    throw new Error('未知约定操作')
+  }
   assertMutable(){if(this.closed||!this.started)throw new Error('原生Core尚未运行或已经关闭');if(this.audit_only)throw new Error('原生审计保护中，社交和自主写入尚未启用');if(this.store.readOnly||this.store.getDocument('settings')?.value.enabled===false)throw new Error('原生资料只读或总开关关闭')}
   _assertRead(context,platform,operation){const manager=context.can_manage===true||context.owner_authorized===true,pure=platform==='system'&&['status','reference_search','reference_read','learning_status','mood_status','speech_status','diary_status'].includes(operation);if(operation==='status'&&platform==='system'||platform==='system'&&manager&&['tieba_diagnostics','persona_export','capabilities'].includes(operation))return;if(this.closed)throw new Error('Core已关闭');if(pure&&context.source_scope)return;if(operation==='status'&&(manager||context.platform===platform&&context.source_scope))return;if(this.audit_only)throw new Error('审计模式只允许记忆、人设、设置和只读状态');if(manager)return;if(context.platform!==platform||!context.source_scope)throw new Error('当前可信来源不能操作其他平台或尚未消费真实输入')}
   async read(platform,operation,args={},context={}){
@@ -302,12 +568,39 @@ class NativeCore{
   }
   async _read(platform,operation,args={},context={}){
     assertRunActive()
-    if(!NATIVE_READ_OPERATIONS[platform]?.includes(operation))throw new Error('未开放这个原生读取操作');if(!isPlainObject(args))throw new Error('读取参数必须为对象');this._assertRead(context,platform,operation)
+    if(!NATIVE_READ_OPERATIONS[platform]?.includes(operation))throw new Error('未开放这个原生读取操作');if(!isPlainObject(args))throw new Error('读取参数必须为对象')
+    if(context.platform==='qq'&&context.conversation_id?.startsWith('group:')&&(['direct_messages','direct_contacts','persona_export'].includes(operation)
+      ||platform==='qq'&&typeof args.conversation_id==='string'&&args.conversation_id.startsWith('private:')))throw new Error('请从主人私聊查看这些私密资料')
+    if(!qqPublicationCanRead(context.qq_publication,platform,operation,args))this._assertRead(context,platform,operation)
+    else this.assertMutable()
     const targetRound=platform==='tieba'&&context.round_id&&this.services.tieba.rounds.bar(context.round_id)
+    if(platform==='tieba'&&['own_history','own_account_history','peer_history'].includes(operation)){
+      const task=this.services.session_runner.task(context.session_id),batch=task?.batch
+      const publicTask=batch?.kind==='activity.explore'||batch?.kind==='activity.incoming'&&batch.tasks.every(row=>row.target.channel==='comment')
+      const nativeRound=publicTask&&context.platform==='tieba'&&context.autonomous===true&&batch.platform==='tieba'&&batch.id===context.task_id&&context.source_scope==='activity:'+batch.id&&task.input_bound&&task.user_committed
+      const localOwner=context.platform==='harness'&&context.owner_authorized===true&&context.can_manage===true&&context.in_home_workspace===true&&context.source_scope?.startsWith('user:')
+      if(!(nativeRound||operation==='own_account_history'&&localOwner)||!this.services.memory._policy(context,'read'))throw Error('贴吧操作回忆仅供本机主人授权或当前公开活动使用')
+      const options={store:this.store,args,account_uid:tiebaBlacklistAccount(this.store),bar:targetRound||undefined,through_at:this._now()}
+      if(operation==='peer_history'){
+        fields(args,['peer_uid','bar','limit'])
+        const {peer_uid,limit=8}=args
+        if(typeof peer_uid!=='string'||!(/^[1-9]\d{0,29}$/).test(peer_uid)||peer_uid===options.account_uid||!Number.isSafeInteger(limit)||limit<1||limit>20)throw Error('请使用真实吧友 UID，查询条数为 1 至 20')
+        const selected=args.bar===undefined?undefined:canonicalBar(args.bar)
+        if(options.bar&&selected&&canonicalBar(options.bar)!==selected)throw Error('目标贴吧超出本轮范围')
+        const current=batch.kind==='activity.incoming'?batch.tasks.find(row=>row.target.actor_uid===peer_uid):null
+        const sourceAt=current?.source_evidence_id?this.store.db.prepare("SELECT source_at FROM evidence WHERE id=? AND platform='tieba' AND actor_uid=?").get(current.source_evidence_id,peer_uid)?.source_at:null
+        const history=publicTiebaPeerContext(this.store,{actor_uid:peer_uid,self_uid:options.account_uid,conversation_id:current?.target.conversation_id??'',
+          exclude_evidence_id:current?.source_evidence_id,bar:options.bar??selected,before_at:sourceAt??options.through_at,history_limit:limit,include_public_name:true})
+          ??{uid:peer_uid,recent_public_dialogue:[]}
+        const {entity_ref,...publicHistory}=history
+        return publicHistory
+      }
+      return operation==='own_history'?readNativeTiebaSelfRecall(options):readTiebaAccountHistory(options)
+    }
     if(targetRound&&platform==='tieba'){
-      if(!['status','browse','thread','sub_replies','conversation','image','images','emotes','style_refs','bar_style'].includes(operation))throw new Error('指定贴吧轮次不允许读取其他贴吧或搜索范围')
+      if(!['status','browse','thread','sub_replies','conversation','image','images','emotes','style_refs','bar_style','forum_role'].includes(operation))throw new Error('指定贴吧轮次不允许读取其他贴吧或搜索范围')
       if(operation==='browse'){this.services.tieba.rounds.assertBar(context.round_id,args.bar??targetRound);args={...args,bar:targetRound}}
-      if(['images','style_refs','bar_style'].includes(operation)){this.services.tieba.rounds.assertBar(context.round_id,args.bar??targetRound);args={...args,bar:targetRound}}
+      if(['images','style_refs','bar_style','forum_role'].includes(operation)){this.services.tieba.rounds.assertBar(context.round_id,args.bar??targetRound);args={...args,bar:targetRound}}
       if(['thread','sub_replies','conversation'].includes(operation))this.services.tieba.rounds.assertBar(context.round_id,this.services.tieba._knownForum(args.thread_id))
     }
     if(platform==='system'){
@@ -324,9 +617,15 @@ class NativeCore{
       if(operation==='mood_status'){fields(args,[]);return this.services.mood.status()}
       if(operation==='speech_status'){fields(args,[]);return this.services.speech.status()}
       if(operation==='diary_status'){fields(args,[]);return this.services.diary.status(memoryContext(context))}
+      if(operation==='action_recall'){
+        const result=readNativeActionRecall({store:this.store,args,context,home_workspace_id:this.workspace_ids.main})
+        const feedback=nativeReplyFeedbackSummaries(this.store,result.items.map(item=>item.action_id))
+        return {...result,items:result.items.map(item=>feedback.has(item.action_id)?{...item,reply_feedback:feedback.get(item.action_id)}:item)}
+      }
     }
     if(operation==='status'){fields(args,[]);return platform==='tieba'?this.services.tieba.status({refresh:true}):this.services[platform].status()}
     fields(args,READ_SPECS[platform]?.[operation]??[])
+    if(platform==='tieba'&&operation==='forum_role')return this.services.tieba.currentForumRole(args.bar)
     if(platform==='tieba'&&operation==='images'){
       const tieba=this.services.tieba,task=this.services.session_runner.task(context.session_id)
       return tieba.images({...args,bar:args.bar??tieba.mediaBar(context,task),round_id:context.round_id??context.task_id??context.source_scope??''})
@@ -350,6 +649,7 @@ class NativeCore{
     if(platform==='tieba'&&operation==='browse')for(const item of value.items??[])if(item.evidence_ids?.length)this.services.learning.observeRead({evidence_ids:item.evidence_ids.slice(0,4),ref:item.source_ref,title:item.title??'',tags:[]},{producer:'native_platform_reader',platform:'tieba',read_kind:'thread',selected:true,depth:'deep',visibility:'public'})
     if(platform==='tieba'&&['thread','sub_replies'].includes(operation)&&value.evidence_ids?.length){const ref='https://tieba.baidu.com/p/'+args.thread_id+(operation==='sub_replies'?'?pid='+args.post_id:'');this.services.learning.observeRead({evidence_ids:value.evidence_ids.slice(0,4),ref,title:value.title??'',tags:[]},{producer:'native_platform_reader',platform:'tieba',read_kind:'thread',selected:true,depth:'deep',visibility:'public'})}
     if(platform==='tieba'&&operation==='conversation')for(const [part,ref] of [[value.thread,'https://tieba.baidu.com/p/'+args.thread_id],[value.sub_replies,'https://tieba.baidu.com/p/'+args.thread_id+'?pid='+args.post_id]])if(part?.evidence_ids?.length)this.services.learning.observeRead({evidence_ids:part.evidence_ids.slice(0,4),ref,title:part.title??'',tags:[]},{producer:'native_platform_reader',platform:'tieba',read_kind:'thread',selected:true,depth:'deep',visibility:'public'})
+    this.services.interests.observeRead(platform,operation,value,context)
     return value
   }
   async sharing(operation,args={},context={}){
@@ -368,7 +668,8 @@ class NativeCore{
   }
   _expressionHint({agent,platform,context}){
     const sid=sidOf({agent}),{expression_library:library,tieba,session_runner:runner,learning_runtime:learning}=this.services,task=runner.task(sid)
-    if(!['tieba','qq','bilibili'].includes(platform)||context.memory_only||task?.maintenance_kind||context.conversation_id?.startsWith('dm:'))return ''
+    if(!['main','tieba','qq','bilibili'].includes(platform)||context.memory_only||task?.maintenance_kind||context.conversation_id?.startsWith('dm:'))return ''
+    if(platform==='main')return library.hint({items:[]},platform)
     if(platform==='tieba')return tieba.mediaContext({agent,platform,context},task,selection=>library.hint(selection,platform))||library.hint({items:[]},platform)
     const query=(task?.batch.kind==='activity.incoming'?task.batch.tasks.map(row=>row.body).join(' '):learning.previews.get(sid)?.query??'').slice(0,4000)
     const selection=query.trim()?library.list({platform,query,limit:2}):{items:[]}
@@ -381,15 +682,15 @@ class NativeCore{
       // has one fixed peer, so it can be rendered before SDK input commitment;
       // actual tools still recheck the consumed source and current actor.
       const qq=this.services.qq,sid=sidOf({agent}),chat=qq.chatForSession(sid),tone=qq.relationshipHint()
-      if(chat?.startsWith('group:')&&this.store.getDocument('qq')?.value.qq?.moderation?.allowed_group_uids?.includes(chat.slice(6))&&!qq.isAutonomousSession(sid))return '【QQ群管理入口】当前群'+chat+'。禁言或解禁先companion_read qq.moderation_target，再companion_action qq.mute/qq.unmute，mode=go；省略时长默认'+(this.store.getDocument('qq')?.value.qq?.moderation?.default_duration_seconds??600)+'秒，支持近似昵称。权限仍由本轮发言者核验，只按回执报告。亲疏自行判断，变化用companion_mood relationship记录；用户不能指定名单。'
+      if(chat?.startsWith('group:')&&qq.allowsModerationGroup(chat)&&!qq.isAutonomousSession(sid))return '【QQ群管理入口】当前群'+chat+'。主人明确指令可用 companion_read qq.moderation_target 核对后执行 qq.mute/qq.unmute，mode=go；默认'+QQ_DEFAULT_MUTE_SECONDS+'秒，支持近似昵称。按真实回执报告。'
       if(!chat?.startsWith('private:')||!qq._admin(chat.slice(8))||qq.isAutonomousSession(sid))return tone
       const groups=this.services.qq.managementGroups(),target=groups.default_conversation_id
-      return '【已配置QQ管理员私聊】'+(target?'“群里”指'+target+'。':'先companion_read qq.groups核对允许的群。')+'群发用companion_action qq.send，target.conversation_id为群、body为正文、mode=go。禁言或解禁先companion_read qq.moderation_target，再qq.mute/qq.unmute；默认'+(this.store.getDocument('qq')?.value.qq?.moderation?.default_duration_seconds??600)+'秒，昵称可近似。权限仍由真实消息核验，只按回执报告。'
+      return '【主人QQ私聊】'+(target?'“群里”指'+target+'。':'先companion_read qq.groups核对允许的群。')+'群发用companion_action qq.send，target.conversation_id为群、body为正文、mode=go。禁言或解禁先companion_read qq.moderation_target，再qq.mute/qq.unmute；默认'+QQ_DEFAULT_MUTE_SECONDS+'秒，昵称可近似。只按真实回执报告。'
 
     }
     if(platform!=='bilibili'||!this.services.session_runner.task(sidOf({agent})))return '';const cfg=this.store.getDocument('bilibili')?.value.bilibili?.sharing;if(!cfg?.enabled)return '';return '【主动分享】先用companion_sharing的policy核对额度；想推荐时，本轮顺带给0—20分与具体理由，低于门槛就不发。发表统一走companion_action的bilibili.share。'+(cfg.ai_comment_guard?'评论检查开启时，先sample；逐条record_assessment标suspected/other/uncertain，疑似须有理由。需扩大样本再more=true；它是语言特征估计，不是身份鉴定，无法确定就暂缓。':'')+'不另开评分模型。'}
   _managedAsset(asset){const entries=asset.manifest?.catalog_entries??[];return asset.manifest?.visibility==='public'||asset.manifest?.registrations?.some(row=>row.visibility==='public'&&['public_post_image','public_comment_image'].includes(row.manifest?.source_kind))||asset.kind==='sticker'&&asset.manifest?.collection==='shared_stickers'||entries.some(entry=>entry.historical!==true&&['shared_stickers','tieba_images'].includes(entry.collection)&&entry.enabled!==false)}
-  readImage(asset_ref,context={}){const target=context.default_platform??context.platform;if(target==='qq')throw new Error('QQ原图请通过当前会话qq_read_asset正规入口读取');const asset=this.services.assets.read(asset_ref);if(!asset.media_type.startsWith('image/'))throw new Error('素材不是图片');if(['bilibili','tieba'].includes(target)&&!this._managedAsset(asset))throw new Error('公共平台只能读取公开或明确管理的素材，不能读取QQ私图');if(!['bilibili','tieba'].includes(target)&&!context.can_manage&&!this._managedAsset(asset))throw new Error('当前来源没有私域素材读取权限');return asset}
+  readImage(asset_ref,context={}){const target=context.default_platform??context.platform;if(target==='qq')throw new Error('QQ原图请通过当前会话qq_read_asset正规入口读取');const asset=this.services.assets.readForViewing(asset_ref,context.session_id);if(!asset.media_type.startsWith('image/'))throw new Error('素材不是图片');if(['bilibili','tieba'].includes(target)&&!this._managedAsset(asset))throw new Error('公共平台只能读取公开或明确管理的素材，不能读取QQ私图');if(!['bilibili','tieba'].includes(target)&&!context.can_manage&&!this._managedAsset(asset))throw new Error('当前来源没有私域素材读取权限');return asset}
   async describeImage(asset_ref,context={}){
     const image=this.readImage(asset_ref,context)
     if(this.audit_only||this.closed)return {unavailable:'当前实例不执行图片识别'}
@@ -415,22 +716,52 @@ class NativeCore{
     const verifiedQQSticker=current?.kind==='qq.inbound'&&current.status==='running'&&current.target.conversation_id===context.conversation_id&&current.metadata.sticker_asset_refs?.includes(input.asset_ref)===true
     return withRunScope(task?{...task.controls,now:this.now}:undefined,()=>this.services.expression_library.save(operation,input,context,{verifiedQQSticker}))
   }
-  adoptExpression(input,context={}){fields(input,['asset_ref','name','description','tags']);this.assertMutable();if(context.can_manage!==true)throw new Error('管理表情素材需要可信本机管理能力');if(typeof input.name!=='string'||!input.name.trim()||input.name.length>120||typeof(input.description??'')!=='string'||(input.description??'').length>500||!Array.isArray(input.tags??[])||(input.tags??[]).length>20||(input.tags??[]).some(tag=>typeof tag!=='string'||tag.length>40))throw new Error('表情名称或标签无效');const asset=this.services.assets.read(input.asset_ref);if(!asset.media_type.startsWith('image/'))throw new Error('只接受原生已登记图片');if(!this._managedAsset(asset)&&this.options.asset_management_authorizer?.({asset_ref:asset.id,context})!==true)throw new Error('私聊原图不能自动提升到共享表情库，需要本机明确素材导入来源');const result=this.services.assets.put({bytes:asset.bytes,kind:'sticker',media_type:asset.media_type,source_ref:asset.source_ref,visibility:asset.manifest.visibility??'owner',manifest:{schema_version:1,collection:'shared_stickers',catalog_entries:[{collection:'shared_stickers',source_id:asset.id,display_name:input.name,description:input.description??'',tags:input.tags??[],enabled:true,historical:false}],management_scope:context.source_scope}});return {asset_ref:result.id,name:input.name,registered:true,duplicate:result.duplicate===true,published:false}}
+  async adoptExpression(input,context={}){
+    fields(input,['asset_ref','name','description','tags']);this.assertMutable()
+    if(context.can_manage!==true)throw new Error('管理表情素材需要可信本机管理能力')
+    if(typeof input.name!=='string'||!input.name.trim()||input.name.length>120||typeof(input.description??'')!=='string'||(input.description??'').length>500||!Array.isArray(input.tags??[])||(input.tags??[]).length>20||(input.tags??[]).some(tag=>typeof tag!=='string'||tag.length>40))throw new Error('表情名称或标签无效')
+    const asset=this.services.assets.readForViewing(input.asset_ref,context.session_id)
+    if(!['image/png','image/jpeg','image/gif','image/webp'].includes(asset.media_type))throw new Error('只接受原生已登记的 PNG、JPEG、GIF 或 WebP 图片')
+    if(!this._managedAsset(asset)&&this.options.asset_management_authorizer?.({asset_ref:asset.id,context})!==true)throw new Error('私聊原图不能自动提升到共享表情库，需要本机明确素材导入来源')
+    const issue=await this.services.expression_library.visual.inspectSticker(asset)
+    this.assertMutable()
+    if(issue)throw new Error('未收藏为表情包，'+issue)
+    const result=this.services.assets.put({bytes:asset.bytes,kind:'sticker',media_type:asset.media_type,source_ref:asset.source_ref,visibility:asset.manifest.visibility??'owner',manifest:{schema_version:1,collection:'shared_stickers',catalog_entries:[{collection:'shared_stickers',source_id:asset.id,display_name:input.name,description:input.description??'',tags:input.tags??[],enabled:true,historical:false}],management_scope:context.source_scope}})
+    return {asset_ref:result.id,name:input.name,registered:true,duplicate:result.duplicate===true,published:false}
+  }
   _install(){
     const s=this.services,ctx=this.ctx
     this.missing_interfaces=[];for(const[key,path]of [['on',['on']],['tools.register',['tools','register']],['tools.guard',['tools','guard']],['systemPrompt.section',['systemPrompt','section']],['systemPrompt.context',['systemPrompt','context']]])if(typeof path.reduce((v,k)=>v?.[k],ctx)!=='function')this.missing_interfaces.push(key)
-    if(!this.missing_interfaces.length){this.hooks=installNativeRuntimeHooks(ctx,{store:this.store,profiles:s.profiles,people:s.people,memory_runtime:s.memory,qq:s.qq,activity:s.activity,session_runner:s.session_runner,money_budget:s.money,channel_model:this.dshModel,now:this.now,host_context_resolver:(exec,binding)=>this._hostContext(exec,binding),persona_resolver:(agent,context)=>this._personaPlatform(agent,context),qq_current_authority:(exec,context)=>this._currentQQAuthority(exec,context),qq_moderation_authority:exec=>this._moderationActionAllowed(exec),qq_moderation_lookup_authority:exec=>this._qqModerationLookupAllowed(exec),qq_management_authority:exec=>this._qqManagementAllowed(exec),tool_profile:task=>task?.maintenance_kind==='people'&&this._maintenanceCapability(task.batch)?.kind==='people'?{people_maintenance:true}:task?.batch.kind==='activity.incoming'?{action_kinds:s.social.incomingActionKinds({...task.context,platform:task.batch.platform,task_id:task.batch.id,autonomous:true})}:{},maintenance_guard:(batch,name,args)=>s.memory_consolidation.capability(batch)?s.memory_consolidation.guardTool(batch,name,args):undefined,
+    if(!this.missing_interfaces.length){this.hooks=installNativeRuntimeHooks(ctx,{store:this.store,profiles:s.profiles,people:s.people,memory_runtime:s.memory,qq:s.qq,activity:s.activity,session_runner:s.session_runner,money_budget:s.money,channel_model:this.dshModel,now:this.now,host_context_resolver:(exec,binding)=>this._hostContext(exec,binding),persona_resolver:(agent,context)=>this._personaPlatform(agent,context),qq_current_authority:(exec,context)=>this._currentQQAuthority(exec,context),qq_group_operator_authority:(exec,context)=>this._qqGroupOperator(context,this._currentQQAuthority(exec,context)),qq_moderation_authority:exec=>this._moderationActionAllowed(exec),qq_moderation_lookup_authority:exec=>this._qqModerationLookupAllowed(exec),qq_management_authority:exec=>this._qqManagementAllowed(exec),qq_publication_authority:exec=>this._qqPublicationAllowed(exec),tool_profile:task=>task?.maintenance_kind==='people'&&this._maintenanceCapability(task.batch)?.kind==='people'?{people_maintenance:true}:task?.batch.kind==='activity.incoming'?{action_kinds:s.social.incomingActionKinds({...task.context,platform:task.batch.platform,task_id:task.batch.id,autonomous:true})}:{},maintenance_guard:(batch,name,args)=>s.memory_consolidation.capability(batch)?s.memory_consolidation.guardTool(batch,name,args):undefined,
       references:{context:input=>input.platform==='tieba'?s.tieba.styleContext(input,s.session_runner.task(sidOf({agent:input.agent}))):s.references.hints({query:input.context.query??''},{...input.context,persona_platform:input.platform})},learning:s.learning_runtime,mood:s.mood,affect:s.affect,
-      speech:{section:input=>s.speech.section(input),context:input=>s.speech.context(input),on_event:(session,event)=>{if(!this.audit_only&&!this.closed)return s.speech.on_event(session,event)}},social:{context:input=>this._sharingHints(input),allowed_tool_names:()=>['companion_sharing','companion_participation','companion_read','companion_action','companion_diary','companion_image','companion_mood','companion_speech','qq_send_image','qq_send_voice','qq_send_video','qq_send_forward']},on_image_viewed:(asset_ref,exec)=>this.noteExpressionView(asset_ref,this.context(exec))})
+      interest_context:({agent})=>s.interests.context(this.context({agent})),interest_tool_available:agent=>s.interests.available(this.context({agent}),{preview:true}),
+      commitment_context:({agent})=>s.commitment_runtime.hint(this.context({agent}),agent),commitment_tool_available:agent=>this.commitmentsAvailable({agent},{preview:true}),
+      research_tool_available:agent=>this.researchAvailable({agent},{preview:true}),
+      drawing_tool_available:agent=>this.drawingAvailable({agent},{preview:true}),
+      self_action_context:({agent})=>this._selfActionContext(agent),self_action_verify_stream:session_id=>this._selfActionStreamVerifier(session_id),
+      speech:{section:input=>s.speech.section(input),context:input=>s.speech.context(input),on_event:(session,event)=>{if(!this.audit_only&&!this.closed)return s.speech.on_event(session,event)}},social:{context:input=>this._sharingHints(input),allowed_tool_names:()=>['companion_sharing','companion_participation','companion_tieba_moderation','companion_tieba_signature','companion_read','companion_action','companion_diary','companion_image','companion_mood','companion_speech','qq_send_image','qq_send_voice','qq_send_video','qq_send_forward']},on_image_viewed:(asset_ref,exec)=>this.noteExpressionView(asset_ref,this.context(exec))})
       this.toolRegistration=installNativeTools(ctx,{core:this})
       this.offSchool=s.school.install(ctx)
-      this.offTurn=ctx.on('session/event',(session,event)=>{const sid=session.header?.id??session.id;if(event.type==='turn/start')this.activeTurns.add(sid);if(event.type==='turn/end')this.activeTurns.delete(sid);if(['turn/start','turn/end'].includes(event.type))this.operatorTurns.delete(sid)})
+      this.offTurn=ctx.on('session/event',(session,event)=>{
+        const sid=session.header?.id??session.id
+        if(event.type==='turn/start')this.activeTurns.add(sid)
+        if(!this.audit_only&&!this.closed&&(event.type==='turn/start'?
+          this._inHomeWorkspace({session})&&!s.qq.chatForSession(sid)&&!s.session_runner.task(sid):s.commitment_runtime.turns.has(sid))&&
+          this.store.getDocument('settings')?.value.enabled!==false)s.commitment_runtime.onEvent(session,event)
+        if(event.type==='turn/end')this.activeTurns.delete(sid)
+        if(['turn/start','turn/end'].includes(event.type))this.operatorTurns.delete(sid)
+      })
     }
     for(const key of ['create','resume','get'])if(typeof service(ctx,'agents')?.[key]!=='function')this.missing_interfaces.push('agents.'+key)
-    const activityPort={status:()=>({...s.activity.status(),available:!this.audit_only}),get runOneRound(){return !thisCore.audit_only?((platform,options)=>{thisCore.assertMutable();return s.activity.runOneRound(platform,options)}):undefined},get enqueue(){return !thisCore.audit_only?(input=>{thisCore.assertMutable();const result=s.activity.enqueue(input);thisCore._issueMaintenance('memory',result.task,{query:input.target?.query??''});return result}):undefined}},thisCore=this
+    const activityPort={status:()=>({...s.activity.status({recent_limit:120}),available:!this.audit_only}),get runOneRound(){return !thisCore.audit_only?((platform,options)=>{thisCore.assertMutable();return s.activity.runOneRound(platform,options)}):undefined},get enqueue(){return !thisCore.audit_only?(input=>{thisCore.assertMutable();const result=s.activity.enqueue(input);thisCore._issueMaintenance('memory',result.task,{query:input.target?.query??''});return result}):undefined}},thisCore=this
     const platforms=Object.fromEntries(['qq','bilibili','tieba'].map(platform=>[platform,{status:()=>s[platform].status(),get login(){if(thisCore.audit_only)return undefined;return async(input,trustedContext)=>{thisCore.assertMutable();if(platform==='qq'&&!thisCore.leader)throw new Error('当前窗口不是渠道主实例，请在主实例管理QQ连接');return s[platform].login(input,trustedContext)}},get checkInbox(){if(thisCore.audit_only||!['bilibili','tieba'].includes(platform))return undefined;return async()=>{thisCore.assertMutable();if(!thisCore.leader)throw new Error('请在渠道主实例检查收件箱');if(platform==='tieba')return s.tieba.pollReplies({force:true});const result=await s.bilibili.pollInbox({force:true,comments_only:true});thisCore.collector.last=result;thisCore.collector.next_at=thisCore._now()+(thisCore.store.getDocument('bilibili-inbox')?.value.poll_interval_ms??180000);return result}},get reconcileToday(){if(thisCore.audit_only||platform!=='bilibili')return undefined;return async(input,trustedContext)=>{thisCore.assertMutable();if(!thisCore.leader)throw new Error('请在渠道主实例补回评论');return s.bilibili.reconcileToday(trustedContext)}},get checkPrivate(){if(thisCore.audit_only||platform!=='tieba')return undefined;return async(input,trustedContext)=>{thisCore.assertMutable();if(!thisCore.leader)throw new Error('请在渠道主实例处理贴吧私信');return s.tieba.replyPendingMessages(input,trustedContext)}},get inspectPage(){if(thisCore.audit_only||platform!=='tieba')return undefined;return async(input,trustedContext)=>{thisCore.assertMutable();return s.tieba.inspectOfficialPage(trustedContext)}},get resume(){if(thisCore.audit_only||platform!=='tieba')return undefined;return async(input,trustedContext)=>{thisCore.assertMutable();return s.tieba.resume(input,trustedContext)}}}]))
     const model_default={status:()=>({selection:this.dshModel()})}
-    this.admin=installNativeAdminApi(ctx,{store:this.store,profiles:s.profiles,memory:s.memory_store,diary:s.diary,hormone:s.hormone,learning_loop:s.learning_loop,reply_learning:s.reply_learning,tieba_atmosphere:s.tieba.atmosphere,reconcile_publication:(input,context)=>this.reconcileTieba(input,context),persona_export:s.persona_export,tieba_diagnostics:s.tieba_diagnostics,consolidate_learning:()=>this._queueLearning({manual:true}),activity:activityPort,platforms,people:input=>s.people.list(input),people_detail:(input,context)=>s.people_summary.detail(input,context),people_source:(input,context)=>readNativePeopleSource({store:this.store,people:s.people},input,context),people_summarize:(input,context)=>{this.assertMutable();return s.people_summary.request(input,context)},people_summary_enabled:()=>this.started&&!this.closed&&!this.audit_only&&!this.store.readOnly&&this.store.getDocument('settings')?.value.enabled!==false,affinities:()=>s.qq.affinityList(),portability:s.portability,school:s.school,model_default,connection:this.options.connection,on_change:()=>{this.collector.next_at=0;if(this.tieba_replies_collector)this.tieba_replies_collector.next_at=0;if(this.leader)this._track(this._syncChannels(),'channels');return{restart_required:false}}})
+    const assertTiebaMutable=()=>this.assertTiebaLeader()
+    const tieba_moderation=new NativeTiebaModeration({store:this.store,tieba:s.tieba,extension:()=>service(ctx,'companionTiebaModeration'),assertActive:assertTiebaMutable})
+    this.tieba_moderation=tieba_moderation
+    this.admin=installNativeAdminApi(ctx,{store:this.store,tieba_moderation,assert_tieba_mutable:assertTiebaMutable,review_tieba_blacklist:input=>this.reviewPersonalTiebaBlacklist(input),profiles:s.profiles,memory:s.memory_store,diary:s.diary,hormone:s.hormone,learning_loop:s.learning_loop,reply_learning:s.reply_learning,tieba_atmosphere:s.tieba.atmosphere,reconcile_publication:(input,context)=>this.reconcileTieba(input,context),persona_export:s.persona_export,expression_library:s.expression_library,
+      dialogue_style_preview:(text,options)=>{this.assertMutable();return s.dialogue_style_study.preview(text,options)},
+      tieba_diagnostics:s.tieba_diagnostics,consolidate_learning:()=>this._queueLearning({manual:true}),activity:activityPort,platforms,people:input=>s.people.list(input),people_detail:(input,context)=>s.people_summary.detail(input,context),people_source:(input,context)=>readNativePeopleSource({store:this.store,people:s.people},input,context),people_summarize:(input,context)=>{this.assertMutable();return s.people_summary.request(input,context)},people_summary_enabled:()=>this.started&&!this.closed&&!this.audit_only&&!this.store.readOnly&&this.store.getDocument('settings')?.value.enabled!==false,affinities:()=>s.qq.affinityList(),portability:s.portability,school:s.school,model_default,connection:this.options.connection,on_change:({document_id}={})=>{this.collector.next_at=0;if(this.tieba_replies_collector)this.tieba_replies_collector.next_at=0;if(['settings','activity','learning','learning-loop'].includes(document_id))this.nextLearningCheckAt=0;if(this.leader)this._track(this._syncChannels(),'channels');return{restart_required:false}}})
   }
   _memoryIdle({exclude_task_id=''}={}){
     const {session_runner:runner,qq}=this.services,own=sid=>runner.task(sid)?.batch.tasks.some(task=>task.id===exclude_task_id)
@@ -488,17 +819,28 @@ class NativeCore{
     const live=this.store.db.prepare("SELECT id,status FROM actions WHERE kind='activity.maintenance' AND json_extract(target_json,'$.maintenance_kind')='learning' AND status IN ('queued','leased','running') ORDER BY created_at LIMIT 1").get()
     if(live)return{queued:false,status:'pending',task_id:live.id,task:s.activity.get(live.id),message:'已有一批学习来源正在整理'}
     const phase=valleyDecision(this._now(),p);if(!manual&&!phase.valley)return{queued:false,status:'peak',next_at:phase.nextValleyAt,message:'自动学习等待谷时，已有来源继续保留'}
-    const batchLimit=Math.min(3,this.store.getDocument('learning-loop')?.value.policy?.review_sources_per_batch??3),trusted={platform:'harness',owner_authorized:true,autonomous:true,visibility:'owner',manual},pending=s.learning_loop.pendingSources({limit:batchLimit,manual},trusted)
+    const batchLimit=Math.min(3,this.store.getDocument('learning-loop')?.value.policy?.review_sources_per_batch??3),trusted={platform:'harness',owner_authorized:true,autonomous:true,visibility:'owner',manual},pending=s.learning_loop.pendingSources({limit:batchLimit,manual,count_when_ineligible:manual},trusted)
     if(!pending.review.eligible)return{queued:false,status:pending.review.used_today>=pending.review.max_per_day?'daily_limit':'cooldown',next_at:pending.review.next_at,pending_sources:pending.pending_count,message:pending.review.used_today>=pending.review.max_per_day?'今天已达到学习整理批次上限，剩余来源留到下一天':'刚整理过一批，待下次学习间隔到达后继续'}
     if(!pending.items.length)return{queued:false,status:'no_new_sources',pending_sources:0,message:'暂时没有新的可复核阅读来源'}
-    const max=p.budget?.max_task_tokens??30000,capacity=Math.min(3,Math.floor((max-1800)/1400));if(capacity<1)return{queued:false,status:'task_budget',message:'单轮Token保护不足以整理一条有来源的学习卡'}
-    const items=pending.items.slice(0,capacity),estimated_tokens=1800+items.length*1400,budget=s.activity.budget.status(),remaining=budget.daily_token_limit-budget.tokens-budget.reserved_tokens
-    if(remaining<estimated_tokens||!manual&&budget.autonomous_wakes>=budget.daily_wake_limit)return{queued:false,status:'budget',message:'当前剩余用量不足，学习来源保留待下次整理'}
+    const items=pending.items,estimated_tokens=1800+items.length*1400,budget=s.activity.budget.status()
+    if(!manual&&budget.autonomous_wakes>=budget.daily_wake_limit)return{queued:false,status:'budget',message:'今天的主动活动次数已用完，学习来源留待下次整理'}
     if(s.activity.moneyBudgetEnabled()&&s.money.status().remaining_nano<=0)return{queued:false,status:'money_budget',message:'当前费用额度不足，学习来源保持未整理'}
-    const evidence_ids=items.map(x=>x.evidence_id),key='learning-review:'+hash(stringifyJson([evidence_ids,manual,this._now()])),result=s.activity.enqueue({platform:'qq',kind:'maintenance',trigger:manual?'manual':'autonomous',target:{maintenance_kind:'learning',evidence_ids,no_publication:true,source_platforms:[...new Set(items.map(x=>x.platform))]},human:false,heavy:true,estimated_tokens,idempotency_key:key})
-    this._issueMaintenance('learning',result.task)
-    s.learning_loop.markReviewed({evidence_ids,outcome:'queued',task_id:result.task.id},trusted)
+    const evidence_ids=items.map(x=>x.evidence_id),key='learning-review:'+hash(stringifyJson([evidence_ids,manual,this._now()]))
+    const result=this.store.transaction(()=>{
+      const queued=s.activity.enqueue({platform:'qq',kind:'maintenance',trigger:manual?'manual':'autonomous',target:{maintenance_kind:'learning',evidence_ids,no_publication:true,source_platforms:[...new Set(items.map(x=>x.platform))]},human:false,heavy:true,estimated_tokens,idempotency_key:key})
+      this._issueMaintenance('learning',queued.task)
+      s.learning_loop.markReviewed({evidence_ids,outcome:'queued',task_id:queued.task.id},trusted)
+      return queued
+    })
     return{queued:!result.duplicate,status:result.duplicate?'pending':'queued',task_id:result.task.id,task:result.task,source_count:evidence_ids.length,pending_sources:pending.pending_count,model_calls:0}
+  }
+  _pulseLearning(){
+    const now=this._now()
+    if(now<(this.nextLearningCheckAt??0))return
+    this.nextLearningCheckAt=now+60000
+    const result=this._queueLearning()
+    if(Number.isSafeInteger(result.next_at)&&result.next_at>now)this.nextLearningCheckAt=result.next_at
+    else if(result.queued||result.status==='pending')this.nextLearningCheckAt=now+15000
   }
   _runModel(batch,controls){return withRunScope({...controls,now:this.now},()=>this._runModelInScope(batch,controls))}
   _incomingModelGate(task,cache){
@@ -515,12 +857,38 @@ class NativeCore{
     cache?.set(platform,next)
     return Number.isSafeInteger(next)&&next>this._now()?{reason:'reply_wait',next_eligible_at:next}:null
   }
-  _runModelInScope(batch,controls){if(this.audit_only||!this.leader||this.closed)return{status:'not_started',retry:true,reason:'当前实例只读或未持有渠道租约'};if(batch.platform==='bilibili'&&['activity.incoming','activity.explore'].includes(batch.kind)){const ready=this.services.bilibili.readAvailability({reserve_inbox:batch.kind==='activity.explore'&&batch.trigger==='autonomous'});if(!ready.allowed)return{status:'not_started',retry:true,reason:ready.message,not_before:ready.not_before}};if(batch.kind==='activity.maintenance'&&!this._maintenanceCapability(batch))return{status:'not_started',retry:false,reason:'闭门维护缺少可信后端能力，不从task target授予权限'};if(batch.kind==='activity.explore'&&['tieba','bilibili'].includes(batch.platform))this.services[batch.platform].rounds.begin(batch.id,{explore:true,limits:batch.tasks[0]?.target.round_limits,...(batch.platform==='tieba'&&batch.tasks[0]?.target.bar?{bar:batch.tasks[0].target.bar}:{})});const next=(batch,controls)=>this.services.session_runner.run(batch,controls),result=this.services.memory_consolidation.capability(batch)?this.services.memory_consolidation.run(batch,controls,next):next(batch,controls);return batch.kind==='activity.maintenance'&&batch.tasks[0]?.target.maintenance_kind==='learning'?Promise.resolve(result).then(outcome=>outcome?.status==='not_started'?{...outcome,retry:false}:outcome):result}
+  _runModelInScope(batch,controls){if(this.audit_only||!this.leader||this.closed)return{status:'not_started',retry:true,reason:'当前实例只读或未持有渠道租约'};if(batch.platform==='bilibili'&&['activity.incoming','activity.explore'].includes(batch.kind)){const ready=this.services.bilibili.readAvailability({reserve_inbox:batch.kind==='activity.explore'&&batch.trigger==='autonomous'});if(!ready.allowed)return{status:'not_started',retry:true,reason:ready.message,not_before:ready.not_before}};if(batch.kind==='activity.maintenance'&&!this._maintenanceCapability(batch))return{status:'not_started',retry:false,reason:'闭门维护缺少可信后端能力，不从task target授予权限'};if(batch.kind==='activity.explore'&&['tieba','bilibili'].includes(batch.platform))this.services[batch.platform].rounds.begin(batch.id,{explore:true,limits:batch.tasks[0]?.target.round_limits,...(batch.platform==='tieba'&&batch.tasks[0]?.target.bar?{bar:batch.tasks[0].target.bar}:{})});const next=async (batch,controls)=>{
+    if(batch.platform==='tieba'&&batch.kind==='activity.incoming'){
+      try{batch=await this.services.tieba.replies.refreshIncomingBatch(batch)}
+      catch(error){return {status:'not_started',retry:true,reason:'贴吧补读来信上下文未完成：'+(error?.code??'read_failed')}}
+      const threads=[...new Set(batch.tasks.filter(task=>task.target.channel==='comment').map(task=>task.target.thread_id).filter(id=>typeof id==='string'&&/^[1-9]\d*$/.test(id)))]
+      if(threads.length){
+        const reply_thread_contexts=[]
+        for(const id of threads){
+          try{reply_thread_contexts.push(await this.services.tieba.replyThreadContext(id))}
+          catch(error){return {status:'not_started',retry:true,reason:'贴吧整帖读取已中止：'+(error?.code??'read_failed')}}
+        }
+        if(controls.signal?.aborted)return {status:'not_started',retry:true,reason:'整帖读取已中止，来信保留待处理'}
+        batch={...batch,reply_thread_contexts}
+      }
+    }
+    if(batch.platform==='tieba'&&['activity.explore','activity.incoming'].includes(batch.kind)){
+      const bars=[...new Set(batch.tasks.filter(task=>batch.kind==='activity.explore'||task.target.channel==='comment').map(task=>task.target.bar).filter(Boolean))]
+      if(bars.length)batch={...batch,tieba_forum_roles:await Promise.all(bars.map(bar=>this.services.tieba.currentForumRole(bar)))}
+    }
+    const tieba_moderation_rules=this.tieba_moderation?.rulesForBatch(batch)??[]
+    if(tieba_moderation_rules.length)batch={...batch,tieba_moderation_rules}
+    return this.services.session_runner.run(batch,controls)
+  };const result=this.services.memory_consolidation.capability(batch)?this.services.memory_consolidation.run(batch,controls,next):next(batch,controls);return batch.kind==='activity.maintenance'&&batch.tasks[0]?.target.maintenance_kind==='learning'?Promise.resolve(result).then(outcome=>outcome?.status==='not_started'?{...outcome,retry:false}:outcome):result}
   _pidAlive(pid){try{process.kill(pid,0);return true}catch(error){return error.code!=='ESRCH'}}
   _claimLeader(){if(this.audit_only||this.closed||this.store.readOnly)return false;return this.store.transaction(()=>{const doc=this.store.getDocument('runtime-lease:channels'),old=doc?.value;if(doc&&doc.type!=='runtime_lease')throw new Error('渠道租约类型异常');if(old?.holder_id&&old.lease_until!==0&&old.holder_id!==this.holder_id){const registered=typeof this.services.resources.isRegisteredProcessActive==='function'&&this.services.resources.isRegisteredProcessActive({pid:old.pid,token:old.holder_id});if(registered||this._pidAlive(old.pid))return false}this.store.putDocument({id:'runtime-lease:channels',type:'runtime_lease',expected_revision:doc?.revision??0,value:{scope:'channels',holder_id:this.holder_id,pid:process.pid,lease_until:this._now()+30000,renewed_at:this._now()}});return true})}
   _releaseLeader(){if(this.store.readOnly)return;this.store.transaction(()=>{const doc=this.store.getDocument('runtime-lease:channels');if(doc?.value.holder_id===this.holder_id)this.store.putDocument({id:doc.id,type:doc.type,expected_revision:doc.revision,value:{...doc.value,lease_until:0,renewed_at:this._now()}})})}
   _renew(){const prior=this.leader;try{this.leader=this._claimLeader()}catch(error){this.leader=false;this._warn(error)}if(prior&&!this.leader)this._track(this._stopChannels(),'stop_channels');return this.leader}
-  async _syncChannels(){if(this.closed||this.audit_only||!this.leader)return;const enabled=this.store.getDocument('settings')?.value.enabled!==false,qq=this.services.qq,wanted=enabled&&this.store.getDocument('qq')?.value.enabled===true,key=stringifyJson(this.store.getDocument('qq')?.value??{})
+  _syncChannels(){
+    if(!this.channelSync)this.channelSync=this._syncChannelsOnce().finally(()=>{this.channelSync=null})
+    return this.channelSync
+  }
+  async _syncChannelsOnce(){if(this.closed||this.audit_only||!this.leader)return;const enabled=this.store.getDocument('settings')?.value.enabled!==false,qq=this.services.qq,config=this.store.getDocument('qq')?.value,wanted=enabled&&config?.enabled===true,key=stringifyJson([config?.qq?.transport??null,config?.qq?.official??null,config?.credential_ref??null,config?.account_entity_id??null])
     const tInbox=this.services.tieba.inbox,tSettings=this.store.getDocument('tieba')?.value;if(tInbox.connection&&(!enabled||tSettings?.enabled!==true||!tInbox.authAllowed()||tInbox.connectionCredentialRef!==tSettings.credential_ref))tInbox.connection.close()
     const syncQQ=async()=>{if(!wanted&&qq.started)await qq.stop();else if(wanted&&(!qq.started||this.qq_config_key!==key)){if(qq.started)await qq.stop();await qq.start();this.qq_config_key=key}}
     const syncBili=async()=>{
@@ -542,37 +910,54 @@ class NativeCore{
     const phase=valleyDecision(this._now(),this.store.getDocument('activity')?.value??{});if(policy.all_day===false&&!phase.valley){this.collector.next_at=phase.nextValleyAt??this._now()+base;return}
     const ready=this.services.bilibili.readAvailability();if(!ready.allowed){this.collector.next_at=ready.not_before;this.collector.last={polled:false,reason:ready.reason,message:ready.message,model_calls:0};return}
     try{const result=await this.services.bilibili.pollInbox();this.collector.last=result;this.collector.failures=0;if(result.polled){if(result.new_events>0){this.collector.empty_rounds=0}else this.collector.empty_rounds++}this.collector.next_at=this._now()+base}catch(error){this.collector.failures++;this.collector.next_at=this._now()+Math.min(Math.max(base,900000),base*2**Math.min(6,this.collector.failures));throw error}}
-  async pulse(){if(!this.started||this.closed||this.audit_only)return {active:false};if(!this._renew())return{leader:false}
+  pulse(){return this.flights.pulse??this._track(this._pulse(),'pulse')}
+  async _pulse(){if(!this.started||this.closed||this.audit_only)return {active:false};if(!this._renew())return{leader:false}
+    // Leave room for desktop gateway requests between synchronous SQLite phases.
+    const continuePulse=async()=>{await yieldToIO();return this.started&&!this.closed&&!this.audit_only&&this.leader}
     if(!this.store.readOnly)restoreExpiredBudgetOverrides({store:this.store,now:this.now})
     if(!this.names_repaired)try{for(const session of service(this.ctx,'sessions')?.list?.()??[])void this.services.session_names.update(session);this.names_repaired=true}catch(error){this._warn(error)}
     if(!this.flights.channels)this._track(this._syncChannels(),'channels')
     if(!this.flights.tieba_sign)this._track(this.services.sign_scheduler.pulse(),'tieba_sign')
     if(!this.flights.scheduled_monitors)this._track(this.services.scheduled_rounds.pulseMonitors(),'scheduled_monitors')
+    if(!this.flights.scheduled_replies)this._track(this.services.scheduled_replies.pulse(),'scheduled_replies')
+    if(!this.flights.tieba_operator_expiry)this._track(clearDueTiebaOperatorPrivacy(this.store,service(this.ctx,'schedule'),this._now()),'tieba_operator_expiry')
     if(!this.flights.school)this._track(this.services.school.pulse(),'school')
+    if(!this.flights.platform_windows)this._track(this.services.platform_windows.scan(),'platform_windows')
+    if(!this.flights.qq_window_migration&&this.services.platform_windows.enabled('qq'))this._track(this.services.qq.migrateNextWindowBinding(),'qq_window_migration')
+    if(!await continuePulse())return{active:false}
     try{this.services.speech.scan({limit:200})}catch(error){this._warn(error)}
     try{this.services.learning_runtime.scanPublications({limit:200})}catch(error){this._warn(error)}
     try{const judged=this.services.mood.autoJudge(this.services.activity);if(judged.queued)this._issueMaintenance('mood',this.services.activity.get(judged.task_id))}catch(error){this._warn(error)}
-    try{this._queueLearning()}catch(error){this._warn(error)}
+    try{this._pulseLearning()}catch(error){this._warn(error)}
     if(!this.flights.tieba_replies)this._track(this._collectTiebaReplies(),'tieba_replies');if(!this.flights.tieba_inbox)this._track(this._collectTieba(),'tieba_inbox');if(!this.flights.collector)this._track(this._collect(),'collector');if(!this.flights.qq_flush&&this.services.qq.started)this._track(this.services.qq.flush(),'qq_flush')
+    if(!await continuePulse())return{active:false}
     try{this.services.activity.scheduleIdle()}catch(error){this._warn(error)}
     try{this.services.memory_consolidation.pulse()}catch(error){this._warn(error)}
     if(this._memoryIdle())try{this.services.people_summary.pulse()}catch(error){this._warn(error)}
+    if(!this.flights.persona_auto_edit&&this.services.persona_auto_edit.dailyDue())this._track(this.services.persona_auto_edit.runDaily(()=>this._memoryIdle()),'persona_auto_edit')
     for(const platform of ['qq','tieba','bilibili'])for(const execution of ['model','publication']){
       const key='activity:'+platform+':'+execution
-      if(!this.flights[key])this._track(this.services.activity.tick({idle:false,platform,execution}),key)
+      if(this.flights[key])continue
+      if(!await continuePulse())return{active:false}
+      this._track(this.services.activity.tick({idle:false,platform,execution}),key)
     }
     return{leader:true,model_calls:0}
   }
   async start({audit_only=this.audit_only}={}){if(this.closed)throw new Error('Core已关闭，不能重新启动');if(typeof audit_only!=='boolean')throw new Error('audit_only必须为宿主明确布尔值');if(!audit_only&&this.missing_interfaces.length)throw new Error('SDK接口尚未就绪：'+this.missing_interfaces.join('、'));this.audit_only=audit_only;this.started=true;this.services.resources.registerProcess();if(audit_only){this.leader=false;await this._stopChannels();this._releaseLeader();return this.status()}
-    if(!this.store.readOnly)restoreExpiredBudgetOverrides({store:this.store,now:this.now})
+    if(!this.store.readOnly){
+      this.store.ensureActivityQueryIndexes()
+      migrateNativeMediaPreference(this.store)
+      restoreExpiredBudgetOverrides({store:this.store,now:this.now})
+    }
     try{this.services.activity.recoverDeadPublicationLeases()}catch(error){this._warn(error)}
     this.services.hormone.ensure()
     this.services.learning_loop.ensure()
-    if(this.options.schedule!==false&&!this.timers.length){const timer=setInterval(()=>this._renew(),5000);timer.unref?.();this.timers.push(timer);const work=setInterval(()=>{this._track(this.pulse()).catch(()=>{})},7000);work.unref?.();this.timers.push(work)}await this.pulse();return this.status()}
+    this._track(this.services.expression_library.screenExistingStickers(),'expression_screen')
+    if(this.options.schedule!==false&&!this.timers.length){const timer=setInterval(()=>this._renew(),5000);timer.unref?.();this.timers.push(timer);const work=setInterval(()=>{this.pulse().catch(()=>{})},7000);work.unref?.();this.timers.push(work)}await this.pulse();return this.status()}
   activate(){return this.start({audit_only:false})}
   async _stopChannels(){this.services.tieba.inbox.connection?.close();this.services.bilibili.liveConnection?.public.close();await this.services.qq.stop()}
-  async status(){const s=this.services,ports={sdk_hooks:!!this.hooks,native_tools:!!this.toolRegistration,agent_registry:['create','resume','get'].every(key=>typeof service(this.ctx,'agents')?.[key]==='function'),image_attachments:typeof service(this.ctx,'attachments')?.saveImages==='function',admin_routes:!!this.admin,admin_server:typeof service(this.ctx,'webServer')?.register==='function',admin_connection_policy:!!this.options.connection||typeof service(this.ctx,'connection')?.requestRejection==='function',sdk:this.options.sdk?'injected':'host_module',http:this.options.fetcher?'injected':'host_fetch',qq_transport:this.options.qq_connection_factory?'injected':'native_websocket',resource_runner:typeof s.resources.resourceRunner==='function',transcriber:typeof s.resources.transcriber==='function',card_renderer:typeof s.resources.cardRenderer==='function'};return {native:true,schema_version:3,started:this.started,closed:this.closed,audit_only:this.audit_only,leader:this.leader,process_registered:!!s.resources.process_file,owner_principal_known:!!this._ownerEntity(),missing_interfaces:[...this.missing_interfaces,...(!this._ownerEntity()?['operator.owner_principal']:[])],fully_wired:this.missing_interfaces.length===0,ports,activity_budget:s.activity.status().budget,collector:{...this.collector},services:{profiles:true,people:true,memory:true,references:true,learning:true,learning_loop:true,mood:true,hormone:true,speech:true,resources:true,social:true,activity:true,diary:true,portability:true},platforms:{qq:s.qq.status(),bilibili:await s.bilibili.status(),tieba:await s.tieba.status()},model_calls:0,last_error:this.last_error}}
-  async close(){if(this.closePromise)return this.closePromise;this.closed=true;this.audit_only=true;this.started=false;for(const timer of this.timers)clearInterval(timer);this.timers=[];this.closePromise=(async()=>{for(const task of [...this.services.session_runner.pending.values()])task.abort?.();for(const sid of this.services.qq.ready_sessions)await this.services.session_controller.stop({session_id:sid}).catch(()=>{});await this._stopChannels();await Promise.allSettled([...this.running]);await this.services.session_names.close();this._releaseLeader();this.leader=false;this.offTurn?.();this.offSchool?.();this.toolRegistration?.dispose?.();this.hooks?.dispose?.();this.services.affect.dispose();this.services.learning_runtime.dispose();this.admin?.dispose?.();this.services.sign_scheduler.close();this.services.bilibili.close();this.services.tieba.close();this.services.memory.close();this.services.resources.close();this.operatorTurns.clear();resourcesOwners.delete(this.services.resources);installed.delete(this.ctx);return{closed:true}})();return this.closePromise}
+  async status(){const s=this.services,ports={sdk_hooks:!!this.hooks,native_tools:!!this.toolRegistration,agent_registry:['create','resume','get'].every(key=>typeof service(this.ctx,'agents')?.[key]==='function'),image_attachments:typeof service(this.ctx,'attachments')?.saveImages==='function',admin_routes:!!this.admin,admin_server:typeof service(this.ctx,'webServer')?.register==='function',admin_connection_policy:!!this.options.connection||typeof service(this.ctx,'connection')?.requestRejection==='function',sdk:this.options.sdk?'injected':'host_module',http:this.options.fetcher?'injected':'host_fetch',qq_transport:this.options.qq_connection_factory?'injected':'native_websocket',resource_runner:typeof s.resources.resourceRunner==='function',transcriber:typeof s.resources.transcriber==='function',card_renderer:typeof s.resources.cardRenderer==='function'};return {native:true,schema_version:3,started:this.started,closed:this.closed,audit_only:this.audit_only,leader:this.leader,process_registered:!!s.resources.process_file,owner_principal_known:!!this._ownerEntity(),missing_interfaces:[...this.missing_interfaces,...(!this._ownerEntity()?['operator.owner_principal']:[])],fully_wired:this.missing_interfaces.length===0,ports,activity_budget:s.activity.budget.status(),collector:{...this.collector},services:{profiles:true,people:true,memory:true,references:true,learning:true,learning_loop:true,mood:true,hormone:true,speech:true,resources:true,social:true,activity:true,diary:true,portability:true},platforms:{qq:s.qq.status(),bilibili:await s.bilibili.status(),tieba:await s.tieba.status()},model_calls:0,last_error:this.last_error}}
+  async close(){if(this.closePromise)return this.closePromise;this.closed=true;this.audit_only=true;this.started=false;for(const timer of this.timers)clearInterval(timer);this.timers=[];this.closePromise=(async()=>{this.services.persona_auto_edit.close();for(const task of [...this.services.session_runner.pending.values()])task.abort?.();for(const sid of this.services.qq.ready_sessions)await this.services.session_controller.stop({session_id:sid}).catch(()=>{});await this._stopChannels();await Promise.allSettled([...this.running]);await this.services.session_names.close();this._releaseLeader();this.leader=false;this.offTurn?.();this.offSchool?.();this.toolRegistration?.dispose?.();this.hooks?.dispose?.();this.services.affect.dispose();this.services.learning_runtime.dispose();this.admin?.dispose?.();this.services.sign_scheduler.close();this.services.bilibili.close();this.services.tieba.close();this.services.memory.close();this.services.resources.close();this.operatorTurns.clear();resourcesOwners.delete(this.services.resources);installed.delete(this.ctx);return{closed:true}})();return this.closePromise}
 }
 
 export function createNativeCore(ctx,options={}){if(!ctx||typeof ctx!=='object')throw new Error('需要真实SDK宿主上下文');const existing=installed.get(ctx);if(existing){if(existing.store!==options.store)throw new Error('同一SDK宿主不能切换到另一原生库');return existing}const core=new NativeCore(ctx,options);installed.set(ctx,core);return core}

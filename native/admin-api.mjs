@@ -1,3 +1,4 @@
+import {inspectTiebaBlacklist} from './tieba-blacklist.mjs'
 import {nativeOwnerDailyReport} from './owner-reports.mjs'
 import { NativeStore } from './store.mjs'
 import {ownerActivityReports} from './activity-report.mjs'
@@ -11,7 +12,7 @@ import {canonicalBar} from './tieba-atmosphere.mjs'
 export const NATIVE_ADMIN_BASE='/api/companion/v3'
 const PLATFORMS=['qq','bilibili','tieba']
 const EDITABLE_DOCUMENTS=new Set(['settings','activity','mood','hormone','speech','learning','learning-loop','qq','tieba','bilibili','bilibili-inbox'])
-const PRIVATE_FIELD=/^(?:access_token|refresh_token|api_key|password|credentials?|credential_ref|cookies?|csrf|bili_jct|sessdata|buvid\d*|bduss|stoken)$/i
+const PRIVATE_FIELD=/^(?:access_token|refresh_token|api_key|app_secret|password|credentials?|credential_ref|cookies?|csrf|bili_jct|sessdata|buvid\d*|bduss|stoken)$/i
 const clone=value=>structuredClone(value)
 const local=value=>['localhost','127.0.0.1','[::1]','::1','::ffff:127.0.0.1'].includes(String(value).toLowerCase())
 const allowedKeys=(value,keys)=>{
@@ -27,19 +28,17 @@ function merge(base,patch){
   }
   return next
 }
-function syncTiebaProactivePostBars(settings,patch){
-  if(!isPlainObject(patch)||!Array.isArray(settings?.proactive_post_bars))return
-  const changesSelection=Object.hasOwn(patch,'proactive_post_bars')
-  if(!changesSelection&&!Object.hasOwn(patch,'bars'))return
-  const bars=settings.bars??[]
-  if(!Array.isArray(bars))return
+function syncTiebaBarSelections(settings,patch){
+  if(!isPlainObject(patch)||!Array.isArray(settings?.bars))return
   const allowed=new Set()
-  for(const bar of bars){try{allowed.add(canonicalBar(bar))}catch{}}
-  const valid=settings.proactive_post_bars.filter(bar=>{
-    try{return allowed.has(canonicalBar(bar))}catch{return false}
-  })
-  if(changesSelection&&valid.length!==settings.proactive_post_bars.length)throw new Error('允许主动发帖的吧只能从常逛的吧中选择')
-  if(!changesSelection)settings.proactive_post_bars=valid
+  for(const bar of settings.bars){try{allowed.add(canonicalBar(bar))}catch{}}
+  for(const [key,label] of [['proactive_post_bars','允许主动发帖的吧'],['reply_each_read_bars','逐帖回帖的吧']]){
+    const selection=settings[key],changesSelection=Object.hasOwn(patch,key)
+    if(!Array.isArray(selection)||!changesSelection&&!Object.hasOwn(patch,'bars'))continue
+    const valid=selection.filter(bar=>{try{return allowed.has(canonicalBar(bar))}catch{return false}})
+    if(changesSelection&&valid.length!==selection.length)throw new Error(label+'只能从常逛的吧中选择')
+    if(!changesSelection)settings[key]=valid
+  }
 }
 function publicDocument(row){
   if(!row)return null
@@ -80,7 +79,7 @@ async function snapshotPart(load,fallback){
   }catch{return fallback}finally{clearTimeout(timer)}
 }
 
-export function createNativeAdminApi({store,profiles=new NativeProfileService({store}),memory=new NativeMemory(store),diary=new NativeDiary({store}),activity,hormone,learning_loop,reply_learning,consolidate_learning,tieba_atmosphere,persona_export,tieba_diagnostics,reconcile_publication,
+export function createNativeAdminApi({store,profiles=new NativeProfileService({store}),memory=new NativeMemory(store),diary=new NativeDiary({store}),activity,hormone,learning_loop,reply_learning,consolidate_learning,tieba_atmosphere,persona_export,tieba_diagnostics,reconcile_publication,dialogue_style_preview,expression_library,tieba_moderation,assert_tieba_mutable,review_tieba_blacklist,
   platforms={},people,people_detail,people_source,people_summarize,people_summary_enabled=()=>true,affinities,portability,school,model_default,connection,on_change,updates=new NativeUpdateChecker()}={}){
   if(!(store instanceof NativeStore))throw new Error('新版设置必须使用NativeStore')
   const ownerActivity=async()=>ownerActivityReports(store,activity?.status?await activity.status():{tasks:[],blocks:[],available:false},{reply_learning})
@@ -101,12 +100,26 @@ export function createNativeAdminApi({store,profiles=new NativeProfileService({s
     try{if(typeof hormone?.status==='function')hormoneStatus=hormone.status()}catch{hormoneStatus={available:false}}
     return {ok:true,version:3,schema_version:3,documents,profiles:persona,updates:updates.status(),overview:{budget,mood,hormone:hormoneStatus,money_budget:tasks.money_budget??null,platforms:platformStatus},activity:tasks,
       capabilities:{documents:!store.readOnly,profiles:!store.readOnly,qq_main_persona:!store.readOnly&&typeof profiles.setQQMainFollow==='function',rounds:{bilibili:!!activity?.runOneRound&&!store.readOnly,tieba:!!activity?.runOneRound&&!store.readOnly},
-        reply_learning:!!reply_learning&&!store.readOnly,
+        reply_learning:!!reply_learning&&!store.readOnly,dialogue_style_preview:typeof dialogue_style_preview==='function'&&!store.readOnly,
         memory:true,diary:true,update_check:true,persona_export:!!persona_export,tieba_diagnostics:!!tieba_diagnostics,daily_report:true,people:typeof people==='function',people_detail:typeof people_detail==='function',people_source:typeof people_source==='function',people_summary:typeof people_summarize==='function'&&!store.readOnly&&people_summary_enabled()===true,portability:!!portability,learning:{items:typeof learning_loop?.list==='function',manage:typeof learning_loop?.manage==='function'&&!store.readOnly,consolidate:typeof consolidate_learning==='function'&&!store.readOnly},
         authentication:Object.fromEntries(PLATFORMS.map(p=>[p,!!platforms[p]?.login&&!store.readOnly])),platform_actions:{bilibili:{check_inbox:!!platforms.bilibili?.checkInbox&&!store.readOnly,reconcile_today:!!platforms.bilibili?.reconcileToday&&!store.readOnly},tieba:{atmosphere:typeof tieba_atmosphere?.list==='function',check_inbox:!!platforms.tieba?.checkInbox&&!store.readOnly,inspect_page:!!platforms.tieba?.inspectPage&&!store.readOnly,check_private:!!platforms.tieba?.checkPrivate&&!store.readOnly}}}}
   }
   const handlers=new Map(),route=(method,path,handler)=>handlers.set(method+' '+NATIVE_ADMIN_BASE+path,handler)
   route('GET','/snapshot',()=>snapshot())
+  route('GET','/media/gallery',(_req,url)=>{
+    const query=Object.fromEntries(url.searchParams)
+    allowedKeys(query,['limit','cursor','kind','page'])
+    if(!expression_library?.gallery)throw unavailable('图库尚未就绪')
+    const {limit,cursor,kind,page}=query
+    if(page!==undefined&&!/^[1-9]\d*$/.test(page))throw new Error('图库页码无效')
+    return {ok:true,...expression_library.gallery({limit:limit===undefined?undefined:Number(limit),cursor,kind,page:page===undefined?undefined:Number(page)})}
+  })
+  route('GET','/media/gallery/preview',async(_req,url)=>{
+    const query=Object.fromEntries(url.searchParams)
+    allowedKeys(query,['id'])
+    if(!expression_library?.galleryPreview)throw unavailable('图库尚未就绪')
+    return {ok:true,...await expression_library.galleryPreview(query.id)}
+  })
   route('GET','/school',async()=>{if(!school)throw unavailable('托儿所尚未就绪');return {ok:true,...await school.status()}})
   route('POST','/school',async req=>{
     const body=await readBody(req);allowedKeys(body,body.operation==='configure'?['operation','enabled','interval_seconds']:['operation'])
@@ -123,6 +136,74 @@ export function createNativeAdminApi({store,profiles=new NativeProfileService({s
   })
   route('POST','/updates/check',async(req)=>{const body=await readBody(req);allowedKeys(body,[]);return {ok:true,...await updates.check()}})
   route('POST','/persona/export',async req=>{const body=await readBody(req);allowedKeys(body,['kind','platform','version_id','bar','format']);if(!persona_export)throw unavailable('导出尚未就绪');return {ok:true,...persona_export.export(body,ownerContext)}})
+  route('POST','/persona/dialogue-style-preview',async req=>{
+    const body=await readBody(req);allowedKeys(body,['text','mode','sample_count'])
+    if(typeof dialogue_style_preview!=='function'||store.readOnly)throw unavailable('对白口吻分析尚未就绪')
+    return {ok:true,...await dialogue_style_preview(body.text,{mode:body.mode,sample_count:body.sample_count})}
+  })
+  route('GET','/tieba/blacklist',()=>({ok:true,...inspectTiebaBlacklist(store)}))
+  route('POST','/tieba/blacklist',async req=>{
+    const body=await readBody(req)
+    if(typeof assert_tieba_mutable!=='function')throw unavailable('贴吧黑名单写入尚未就绪')
+    assert_tieba_mutable()
+    if(body.operation==='mode'){
+      allowedKeys(body,['operation','mode'])
+      if(!['off','confirm','auto'].includes(body.mode))throw Error('请选择有效的贴吧拉黑模式')
+      store.transaction(()=>{
+        const id=store.getDocument('settings')?.value.platform_document_ids?.tieba??'tieba',doc=store.getDocument(id)
+        store.putDocument({id,type:doc.type,expected_revision:doc.revision,value:{...doc.value,tieba:{...doc.value.tieba,blacklist_mode:body.mode}}})
+      })
+    }else{
+      allowedKeys(body,['operation','id','expected_revision']);revision(body.expected_revision)
+      if(typeof review_tieba_blacklist!=='function')throw unavailable('贴吧官方黑名单尚未就绪')
+      await review_tieba_blacklist(body)
+    }
+    return {ok:true,...inspectTiebaBlacklist(store)}
+  })
+  route('GET','/tieba/moderation',()=>({ok:true,...(tieba_moderation?.list()??{available:false,operations:[],actions:[]})}))
+  route('POST','/tieba/moderation/forums',async req=>{
+    if(!tieba_moderation)throw unavailable('贴吧吧务附属插件尚未就绪')
+    const input=await readBody(req);allowedKeys(input,['refresh'])
+    if(input.refresh!==undefined&&typeof input.refresh!=='boolean')throw Error('刷新参数无效')
+    return {ok:true,...tieba_moderation.discoverForums(input)}
+  })
+  route('POST','/tieba/moderation/mode',async req=>{
+    if(!tieba_moderation)throw unavailable('贴吧吧务附属插件尚未就绪')
+    const input=await readBody(req);allowedKeys(input,['mode'])
+    tieba_moderation.setMode(input.mode)
+    return {ok:true,mode:tieba_moderation.mode()}
+  })
+  route('GET','/tieba/moderation/rules',(_req,url)=>{
+    const query=Object.fromEntries(url.searchParams);allowedKeys(query,['bar']);if(!query.bar)throw Error('请填写吧名')
+    return {ok:true,document:tieba_moderation?.rules(query.bar)??null}
+  })
+  route('POST','/tieba/moderation/rules',async req=>{
+    if(!tieba_moderation)throw unavailable('贴吧吧务附属插件尚未就绪')
+    const input=await readBody(req)
+    if(input.operation==='fetch'){
+      allowedKeys(input,['operation','bar','thread_id']);return {ok:true,...await tieba_moderation.fetchRules(input)}
+    }
+    allowedKeys(input,['operation','bar','text','thread_id','expected_revision']);revision(input.expected_revision)
+    if(input.operation!=='save')throw Error('请选择读取或保存吧规')
+    return {ok:true,document:await tieba_moderation.saveRules(input)}
+  })
+  route('POST','/tieba/moderation/reject',async req=>{
+    if(!tieba_moderation)throw unavailable('贴吧吧务附属插件尚未就绪')
+    const input=await readBody(req);allowedKeys(input,['id','expected_revision']);revision(input.expected_revision)
+    return {ok:true,action:tieba_moderation.reject(input)}
+  })
+  route('POST','/tieba/moderation/preview',async req=>{
+    if(!tieba_moderation)throw unavailable('贴吧吧务附属插件尚未就绪')
+    const input=await readBody(req)
+    allowedKeys(input,['operation','bar','thread_id','post_id','sub_reply_id','user_uid','portrait','days','reason','page','from_tab_id','to_tab_id'])
+    return {ok:true,action:await tieba_moderation.preview(input)}
+  })
+  route('POST','/tieba/moderation/execute',async req=>{
+    if(!tieba_moderation)throw unavailable('贴吧吧务附属插件尚未就绪')
+    const input=await readBody(req);allowedKeys(input,['id','expected_revision','confirmed']);revision(input.expected_revision)
+    if(input.confirmed!==true)throw Error('请核对预览后确认执行')
+    return {ok:true,action:await tieba_moderation.execute(input)}
+  })
   route('POST','/tieba/reconcile-publication',async req=>{const body=await readBody(req);allowedKeys(body,['action_id','post_id']);if(!reconcile_publication)throw unavailable('核验发表尚未就绪');return {ok:true,...await reconcile_publication(body,ownerContext)}})
   route('POST','/tieba/diagnostics',async req=>{const body=await readBody(req);allowedKeys(body,[]);if(!tieba_diagnostics)throw unavailable('自检尚未就绪');return {ok:true,...await tieba_diagnostics.check({},ownerContext)}})
   route('POST','/activity/report',async req=>{const body=await readBody(req);allowedKeys(body,['date','platform']);return {ok:true,...nativeOwnerDailyReport(store,body,ownerContext)}})
@@ -154,16 +235,28 @@ export function createNativeAdminApi({store,profiles=new NativeProfileService({s
     if(id==='qq'&&Object.hasOwn(body.patch.qq??{},'relationships'))throw new Error('QQ亲疏由欧鲸鲸自主决定，不能通过设置指定名单')
     if(id==='qq'&&Object.hasOwn(body.patch.qq?.conversation??{},'workspace_id'))throw new Error('QQ 会话统一使用「欧鲸鲸的家」')
     const value=merge(old.value,body.patch)
-    if(id==='tieba')syncTiebaProactivePostBars(value.tieba,body.patch.tieba)
+    if(id==='tieba')syncTiebaBarSelections(value.tieba,body.patch.tieba)
     const document=store.putDocument({id,type:old.type,value,expected_revision:body.expected_revision})
     const effect=await on_change?.({document_id:id,type:old.type,revision:document.revision})
     return {ok:true,document:publicDocument(document),restart_required:effect?.restart_required===true,message:effect?.message||'已保存'}
   })
-  for(const platform of ['main',...PLATFORMS])route('POST','/profiles/'+platform,async(req)=>{
-    const body=await readBody(req),result=profiles.save(platform,body,{owner_authorized:true})
-    await on_change?.({profile_id:result.profile.id,platform})
-    return {ok:true,profile:result.profile,changed:result.changed,message:result.changed?'人设已保存，下次生成生效':'人设没有变化'}
-  })
+  for(const platform of ['main',...PLATFORMS]){
+    route('POST','/profiles/'+platform,async(req)=>{
+      const body=await readBody(req),result=profiles.save(platform,body,{owner_authorized:true})
+      await on_change?.({profile_id:result.profile.id,platform})
+      return {ok:true,profile:result.profile,changed:result.changed,message:result.changed?'人设已保存，下次生成生效':'人设没有变化'}
+    })
+    route('GET','/profiles/'+platform+'/versions',()=>{
+      const own=profiles.ownProfile(platform)
+      const versions=store.listPersonaVersions(own.id,{limit:20}).map(({id,version,reason,created_at})=>({id,version,reason,created_at}))
+      return {ok:true,versions}
+    })
+    route('POST','/profiles/'+platform+'/restore',async(req)=>{
+      const body=await readBody(req),result=profiles.restoreBehavior(platform,body,{owner_authorized:true})
+      await on_change?.({profile_id:result.profile.id,platform})
+      return {ok:true,profile:result.profile,changed:result.changed}
+    })
+  }
   route('POST','/rounds',async(req)=>{
     const body=await readBody(req);allowedKeys(body,['platform','read_per_round','reply_per_round','bar']);if(!['bilibili','tieba'].includes(body.platform))throw new Error('请选择B站或贴吧')
     if(!activity?.runOneRound)throw unavailable('活动执行器尚未就绪')
@@ -270,6 +363,12 @@ export function createNativeAdminApi({store,profiles=new NativeProfileService({s
     allowedKeys(body,['action_id','liked'])
     return {ok:true,...reply_learning.set(body,ownerContext)}
   })
+  route('POST','/learning/reply-corrections',async(req)=>{
+    if(!reply_learning)throw unavailable('回复纠正暂时不可用')
+    const body=await readBody(req)
+    allowedKeys(body,['action_id','correction'])
+    return {ok:true,...reply_learning.setCorrection(body,ownerContext)}
+  })
   route('GET','/learning/detail',async(_req,url)=>{
     if(typeof learning_loop?.detail!=='function')throw unavailable('学习应用记录暂时无法读取')
     if([...url.searchParams.keys()].some(key=>!['id','limit'].includes(key)))throw new Error('学习详情包含不支持的字段')
@@ -292,9 +391,11 @@ export function createNativeAdminApi({store,profiles=new NativeProfileService({s
   })
   for(const platform of PLATFORMS)route('POST','/platforms/'+platform+'/login',async(req)=>{
     if(!platforms[platform]?.login)throw unavailable('该平台登录入口尚未接入')
-    const body=await readBody(req);allowedKeys(body,['operation','login_id'])
-    if(!['start','poll','cancel'].includes(body.operation))throw new Error('登录操作无效')
-    return {ok:true,...await platforms[platform].login(body,{...ownerContext,local_settings:true})}
+    const body=await readBody(req);allowedKeys(body,platform==='qq'?['operation','login_id','provider','group_id']:['operation','login_id'])
+    if(!['start','poll','cancel',...(platform==='qq'?['allow_group']:[])].includes(body.operation))throw new Error('登录操作无效')
+    const result=await platforms[platform].login(body,{...ownerContext,local_settings:true})
+    if(platform==='qq'&&result.configuration_changed)await on_change?.({platform,document_id:'qq'})
+    return {ok:true,...result}
   })
   for(const[platform,operation,method]of [['bilibili','check-inbox','checkInbox'],['bilibili','reconcile-today','reconcileToday'],['tieba','check-inbox','checkInbox'],['tieba','inspect-page','inspectPage'],['tieba','check-private','checkPrivate']])route('POST','/platforms/'+platform+'/'+operation,async(req)=>{
     const service=platforms[platform]?.[method];if(typeof service!=='function')throw unavailable('当前实例尚未开放这个平台操作')

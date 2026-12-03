@@ -55,16 +55,31 @@ export class NativePeople{
       const selected=entityId??identity?.entity_id
       return selected&&people.has(selected)&&(!token(uid)||identity?.entity_id===selected)?selected:null
     }
-    const evidenceRows=this.store.db.prepare(`SELECT id,platform,conversation_id,actor_entity_id,actor_uid,direction,kind,source_message_id,
-      source_at,status,confirmation,source_type,source_json,receipt_json FROM evidence`).all().map(row=>({...row,source:json(row.source_json),receipt:json(row.receipt_json)}))
-    const evidence=new Map(evidenceRows.map(row=>[row.id,row]))
-    const journals=this.store.db.prepare(`SELECT id,event_key,event_type,platform,entity_id,actor_uid,conversation_id,direction,status,source_at,source_type,
+    // A journal wrapper only affects statistics if it is an interaction,
+    // import proof, or explicitly directed at a person through a relation.
+    const journals=this.store.db.prepare(`WITH relevant(id) AS (
+        SELECT id FROM journal_events WHERE event_type='interaction' AND direction='in' AND source_type GLOB 'native_*'
+        UNION SELECT id FROM journal_events WHERE json_extract(metadata_json,'$.statistics_origin') IN ('imported_interaction','imported_evidence')
+        UNION SELECT subject_id FROM relations WHERE subject_kind='journal_event' AND relation='directed_to' AND object_kind='entity'
+      )
+      SELECT journal_events.id,event_key,event_type,platform,entity_id,actor_uid,conversation_id,direction,status,source_at,source_type,
       json_extract(metadata_json,'$.evidence_id') AS evidence_id,
       json_extract(metadata_json,'$.action_id') AS action_id,
       json_extract(metadata_json,'$.statistics_origin') AS statistics_origin,
       json_extract(metadata_json,'$.linked_evidence_id') AS linked_evidence_id,
       json_extract(metadata_json,'$.source_message_id') AS source_message_id
-      FROM journal_events WHERE event_type IN ('interaction','experience','log')`).all()
+      FROM relevant CROSS JOIN journal_events ON journal_events.id=relevant.id
+      WHERE event_type IN ('interaction','experience','log')`).all()
+    const evidenceColumns='id,platform,conversation_id,actor_entity_id,actor_uid,direction,kind,source_message_id,source_at,status,confirmation,source_type,source_json,receipt_json'
+    const toEvidence=row=>({...row,source:json(row.source_json),receipt:json(row.receipt_json)})
+    const evidenceRows=this.store.db.prepare(`SELECT ${evidenceColumns} FROM evidence WHERE direction IN ('in','out') OR kind='receipt'`).all().map(toEvidence)
+    const evidence=new Map(evidenceRows.map(row=>[row.id,row]))
+    const evidenceById=this.store.db.prepare(`SELECT ${evidenceColumns} FROM evidence WHERE id=?`)
+    for(const row of journals){
+      if(row.statistics_origin!=='imported_interaction'||!token(row.linked_evidence_id)||evidence.has(row.linked_evidence_id))continue
+      const linked=evidenceById.get(row.linked_evidence_id)
+      if(linked)evidence.set(linked.id,toEvidence(linked))
+    }
     const imported=new Set(this.store.db.prepare("SELECT DISTINCT target_id FROM import_records WHERE target_kind='evidence'").all().map(row=>row.target_id))
     for(const row of journals)if(row.statistics_origin==='imported_evidence'&&token(row.evidence_id))imported.add(row.evidence_id)
     const relations=this.store.db.prepare("SELECT subject_kind,subject_id,relation,object_kind,object_id FROM relations WHERE relation IN ('directed_to','confirmed_by','recorded_as')").all(),directed=new Map(),confirmedBy=new Map(),recordedAs=new Map(),actionJournals=new Map()
@@ -123,7 +138,7 @@ export class NativePeople{
         const person=resolve(row.platform,row.actor_uid,row.entity_id);if(person)add(person,token(row.source_message_id)?key('in',row.platform,row.conversation_id,row.source_message_id):key('journal',row.id),'in',row.source_at,false,row.actor_uid)
       }
     }
-    for(const row of this.store.db.prepare('SELECT id,platform,kind,target_json,status,receipt_json,confirmed_at FROM actions').all()){
+    for(const row of this.store.db.prepare("SELECT id,platform,kind,status,receipt_json,confirmed_at FROM actions WHERE status='confirmed'").all()){
       row.receipt=json(row.receipt_json);if(!actionConfirmed(row))continue
       const eventKey=wireKey(row.platform,row.kind,row.receipt)??key('action',row.id)
       for(const target of recipients('action',row.id,actionJournals.get(row.id)??[]))add(target,eventKey,'out',row.confirmed_at,false)

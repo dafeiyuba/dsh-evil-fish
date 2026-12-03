@@ -5,12 +5,13 @@ import {canonicalBar} from './tieba-atmosphere.mjs'
 const hash=value=>createHash('sha256').update(value).digest('hex')
 const comment=action=>action.kind==='tieba.reply'||action.platform==='bilibili'&&(['bilibili.comment','bilibili.reply'].includes(action.kind)&&!['dm','live'].includes(action.target.channel)&&action.target.via!=='dm'||action.kind==='bilibili.share'&&action.target.via==='comment')
 
-export function proactiveTiebaPostBars(config){
-  if(config?.permissions?.new_thread!==true)return []
+function selectedTiebaBars(config,key){
   const names=values=>(Array.isArray(values)?values:[]).flatMap(value=>{try{return [canonicalBar(value)]}catch{return []}})
-  const selected=new Set(names(config.proactive_post_bars))
+  const selected=new Set(names(config[key]))
   return [...new Set(names(config.bars))].filter(bar=>selected.has(bar))
 }
+export const proactiveTiebaPostBars=config=>config?.permissions?.new_thread===true?selectedTiebaBars(config,'proactive_post_bars'):[]
+export const tiebaReplyEachReadBars=config=>config?.permissions?.reply===true?selectedTiebaBars(config,'reply_each_read_bars'):[]
 
 /** Per-browse-round limits. Incoming notifications and individual replies do not
  * become browse rounds; settings, manual rounds and autonomous rounds share it. */
@@ -40,8 +41,34 @@ export class NativeRoundPolicy{
     this.assertBar(scope,verifiedBar)
     this.assertNotCancelled(scope,target,body)
   }
-  markRead(scope,resource_id,bar){if(!this.bar(scope))return;this.assertBar(scope,bar);if(!this.state(scope).ids.includes(resource_id))throw new Error('帖子不属于本轮浏览');this.store.transaction(()=>{const event_key=this._key(scope)+':read:'+hash(resource_id);if(!this.store.db.prepare('SELECT 1 FROM journal_events WHERE event_key=?').get(event_key))this.store.appendJournalEvent({event_key,event_type:'log',platform:this.platform,direction:'internal',status:'recorded',visibility:'owner',text:'',source_at:this.now(),source_type:'native_round_policy',metadata:{subtype:'browse_item_read',round_id:scope,resource_id,bar}})})}
+  replyEachRead(scope,bar){
+    return !!bar&&tiebaReplyEachReadBars(this.settings()).includes(canonicalBar(bar))&&this.isTiebaExplore(scope)&&this.limits(scope).reply>0&&!this.store.db.prepare("SELECT 1 FROM actions WHERE platform='tieba' AND kind='activity.explore' AND json_extract(metadata_json,'$.batch_id')=? AND json_extract(target_json,'$.no_publication')=1 LIMIT 1").get(scope)
+  }
+  hasTopicReply(thread_id,except=''){
+    return !!this.store.db.prepare(`SELECT 1 FROM actions WHERE platform='tieba' AND kind='tieba.reply' AND id<>?
+      AND json_extract(target_json,'$.thread_id')=? AND coalesce(json_extract(target_json,'$.post_id'),'')=''
+      AND (status IN ('queued','leased','submitting','confirmed','unknown') OR json_extract(metadata_json,'$.network_started')=1) LIMIT 1`).get(except,thread_id)
+  }
+  markRead(scope,resource_id,bar,{verifiedTopic=false}={}){
+    const focused=this.bar(scope),replyEach=verifiedTopic&&this.replyEachRead(scope,bar)
+    if(!focused&&!replyEach)return
+    this.assertBar(scope,bar)
+    if(!this.state(scope).ids.includes(resource_id))throw new Error('帖子不属于本轮浏览')
+    this.store.transaction(()=>{
+      const key=this._key(scope)+':read:'+hash(resource_id),record=(event_key,subtype)=>{
+        if(!this.store.db.prepare('SELECT 1 FROM journal_events WHERE event_key=?').get(event_key))this.store.appendJournalEvent({event_key,event_type:'log',platform:this.platform,direction:'internal',status:'recorded',visibility:'owner',text:'',source_at:this.now(),source_type:'native_round_policy',metadata:{subtype,round_id:scope,resource_id,bar}})
+      }
+      record(key,'browse_item_read')
+      if(replyEach&&!this.hasTopicReply(resource_id))record(key+':reply','browse_item_requires_reply')
+    })
+  }
   hasRead(scope,resource_id){return !!this.store.db.prepare('SELECT 1 FROM journal_events WHERE event_key=?').get(this._key(scope)+':read:'+hash(resource_id))}
+  requiresTopicReply(scope,thread_id){return !!this.store.db.prepare('SELECT 1 FROM journal_events WHERE event_key=?').get(this._key(scope)+':read:'+hash(thread_id)+':reply')}
+  pendingTopicReplies(scope){
+    if(!this.isTiebaExplore(scope))return []
+    return this.store.db.prepare("SELECT metadata_json FROM journal_events WHERE source_type='native_round_policy' AND json_extract(metadata_json,'$.subtype')='browse_item_requires_reply' AND json_extract(metadata_json,'$.round_id')=?").all(scope)
+      .map(row=>JSON.parse(row.metadata_json)).filter(({resource_id})=>!this.hasTopicReply(resource_id))
+  }
   assertNotCancelled(scope,target,body){if(!this.bar(scope))return;const normal=value=>String(value??'').normalize('NFKC').replace(/\s+/gu,' ').trim();const candidate=normal(body);if(!candidate)return;const rows=this.store.db.prepare("SELECT CAST(body AS BLOB) bytes FROM actions WHERE platform='tieba' AND kind='tieba.reply' AND status='cancelled' AND json_extract(target_json,'$.thread_id')=?").all(target.thread_id??'');if(rows.some(row=>normal(Buffer.from(row.bytes).toString('utf8'))===candidate))throw new Error('该帖相同回复已被取消，不能重新发送')}
   limits(scope=''){const value=this.settings().limits??{},base={read:value.read_per_round??(this.platform==='tieba'?5:1),reply:value.reply_per_round??1,sub_reply:value.sub_reply_per_round??1},row=scope?this.store.db.prepare('SELECT metadata_json FROM journal_events WHERE event_key=?').get(this._key(scope)):null;return {...base,...(row?JSON.parse(row.metadata_json).limits??{}:{})}}
   begin(scope='',options={}){
@@ -63,6 +90,10 @@ export class NativeRoundPolicy{
   checkApproval(action){
     const scope=action.metadata?.prepared_in?.round_id
     if(!comment(action)||!this.active(scope))return
+    if(action.kind==='tieba.reply'&&!action.target.post_id&&this.replyEachRead(scope,action.target.bar)){
+      if(this.hasTopicReply(action.target.thread_id,action.id))throw new Error('该帖已有一条普通回帖或正在发送')
+      if(!this.requiresTopicReply(scope,action.target.thread_id))throw new Error('逐帖回帖须先核对本轮帖子正文')
+    }
     const occupied=this.store.db.prepare("SELECT id,platform,kind,status,target_json,metadata_json FROM actions WHERE platform=? AND id<>? AND json_extract(metadata_json,'$.prepared_in.round_id')=?").all(this.platform,action.id,scope)
       .filter(row=>comment({...row,target:JSON.parse(row.target_json)})&&(['queued','leased','submitting','confirmed','unknown'].includes(row.status)||JSON.parse(row.metadata_json).network_started===true))
     const limits=this.limits(scope)
