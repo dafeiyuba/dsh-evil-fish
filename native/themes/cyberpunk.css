@@ -1,0 +1,183 @@
+.oj3[data-appearance="cyberpunk"] {
+  --oj-cyber-page: #070909;
+  --oj-cyber-pink: #ff2fac;
+  --oj-cyber-input: #0b140c;
+  --oj-cyber-ink: #e9f3da;
+  --oj-cyber-control-line: #697e5e;
+  --oj-cyber-tint: #172118;
+  --oj-cyber-frame: #365038;
+  --oj-cyber-cut: 17px;
+  --oj-muted: #9bb39f;
+  --oj-brand: #d5ff38;
+  --oj-border: var(--oj-cyber-frame);
+  --oj-bg: #0f1510;
+  --dsw-alias-state-success-primary: #c6f68f;
+  --dsw-alias-state-warning-primary: #ffdf87;
+  --dsw-alias-state-error-primary: #ffb2dc;
+  min-block-size: min(700px, calc(100vh - 96px));
+  color: var(--oj-cyber-ink);
+  color-scheme: dark;
+  font-family: Consolas, "SFMono-Regular", "Liberation Mono", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", monospace;
+  padding: clamp(10px, 2.4vw, 25px);
+  border: 1px solid var(--oj-border);
+  border-radius: 0;
+  background-color: var(--oj-cyber-page);
+  background-image:
+    repeating-linear-gradient(transparent 0 3px, #f2ffe709 3px 4px),
+    linear-gradient(#d5ff3812 1px, transparent 1px),
+    linear-gradient(90deg, #d5ff3812 1px, transparent 1px);
+  background-size: auto, 24px 24px, 24px 24px;
+}
+
+.oj3[data-appearance="cyberpunk"] :is(.oj3-head, .oj3-card, .oj3-nav) {
+  --oj-cyber-shape: polygon(0 0, calc(100% - var(--oj-cyber-cut)) 0, 100% var(--oj-cyber-cut), 100% 100%, var(--oj-cyber-cut) 100%, 0 calc(100% - var(--oj-cyber-cut)));
+  position: relative;
+  isolation: isolate;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* Clip only the painted frame so keyboard outlines and field help stay visible. */
+.oj3[data-appearance="cyberpunk"] :is(.oj3-head, .oj3-card, .oj3-nav)::before,
+.oj3[data-appearance="cyberpunk"] :is(.oj3-head, .oj3-card, .oj3-nav)::after {
+  position: absolute;
+  z-index: -1;
+  clip-path: var(--oj-cyber-shape);
+  content: "";
+  pointer-events: none;
+}
+
+.oj3[data-appearance="cyberpunk"] :is(.oj3-head, .oj3-card, .oj3-nav)::before {
+  inset: 0;
+  background: var(--oj-border);
+}
+
+.oj3[data-appearance="cyberpunk"] :is(.oj3-head, .oj3-card, .oj3-nav)::after {
+  inset: 1px;
+  background: var(--oj-bg);
+}
+
+.oj3[data-appearance="cyberpunk"] .oj3-head {
+  --oj-cyber-cut: 23px;
+  min-block-size: 104px;
+  padding: 14px clamp(14px, 3vw, 29px);
+}
+
+.oj3[data-appearance="cyberpunk"] .oj3-head::before { background: var(--oj-brand); }
+
+.oj3[data-appearance="cyberpunk"] .oj3-head h2 {
+  color: var(--oj-brand);
+  font: 900 clamp(29px, 4vw, 47px)/1.03 Impact, "Arial Black", "PingFang SC", "Microsoft YaHei UI", monospace;
+  letter-spacing: -.035em;
+  text-shadow: 3px 0 var(--oj-cyber-pink);
+}
+
+.oj3[data-appearance="cyberpunk"] .oj3-nav {
+  --oj-cyber-cut: 11px;
+  gap: 3px;
+  padding: 5px 10px;
+}
+
+.oj3[data-appearance="cyberpunk"] .oj3-card { padding: clamp(14px, 2vw, 21px); }
+.oj3[data-appearance="cyberpunk"] .oj3-card > h3 { color: var(--oj-brand); font-size: 18px; }
+.oj3[data-appearance="cyberpunk"] .oj3-card:is(:focus-within, :has(.oj3-setting-help-button[aria-expanded=true])) { z-index: 1; }
+.oj3[data-appearance="cyberpunk"] .oj3-card:focus-within::before { background: var(--oj-cyber-control-line); }
+
+.oj3[data-appearance="cyberpunk"] :is(.oj3-tab, .oj3-subtab, .oj3-field, .oj3-btn, .oj3-note, .oj3-badge, .oj3-stat, .oj3-setting-fold, .oj3-setting-help-text, .oj3-gallery-item, .oj3-task-result) {
+  border-radius: 0;
+}
+
+.oj3[data-appearance="cyberpunk"] :is(.oj3-btn, .oj3-subtab, .oj3-field, .oj3-setting-help-button, .oj3-setting-help-text, .oj3-gallery-preview) {
+  border-color: var(--oj-cyber-control-line);
+  background: var(--oj-cyber-input);
+}
+
+.oj3[data-appearance="cyberpunk"] .oj3-appearance .oj3-theme-select { color: var(--oj-cyber-ink); }
+.oj3[data-appearance="cyberpunk"] :is(input, textarea)::placeholder { color: var(--oj-muted); }
+.oj3[data-appearance="cyberpunk"] a { color: var(--oj-brand); }
+
+.oj3[data-appearance="cyberpunk"] :is(.oj3-tab, .oj3-subtab, .oj3-btn):hover:not(:disabled) {
+  background: #242e1d;
+  border-color: var(--oj-brand);
+}
+
+.oj3[data-appearance="cyberpunk"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-primary) {
+  color: var(--oj-cyber-page);
+  border-color: var(--oj-brand);
+  background: var(--oj-brand);
+  font-weight: 750;
+}
+
+.oj3[data-appearance="cyberpunk"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-primary):hover:not(:disabled) {
+  color: var(--oj-cyber-page);
+  border-color: var(--oj-cyber-pink);
+  background: var(--oj-cyber-pink);
+}
+
+.oj3[data-appearance="cyberpunk"] :is(.oj3-reply-like[aria-pressed=true], .oj3-activity-filters .oj3-btn[aria-pressed=true]) {
+  color: var(--oj-brand);
+  border-color: var(--oj-brand);
+  background: #28351a;
+  box-shadow: inset 0 -2px 0 var(--oj-cyber-pink);
+}
+
+.oj3[data-appearance="cyberpunk"] :is(.oj3-badge, .oj3-note, .oj3-stat, .oj3-gallery-image, .oj3-recent-source, .oj3-task-result) {
+  background: var(--oj-cyber-tint);
+}
+
+.oj3[data-appearance="cyberpunk"] .oj3-stat { border: 1px solid var(--oj-border); }
+.oj3[data-appearance="cyberpunk"] .oj3-stat .oj3-value { color: var(--oj-brand); }
+
+.oj3[data-appearance="cyberpunk"] .oj3-activity-state[data-tone=success] {
+  color: var(--dsw-alias-state-success-primary);
+  background: #1f3522;
+}
+
+.oj3[data-appearance="cyberpunk"] .oj3-activity-state[data-tone=warning] {
+  color: var(--dsw-alias-state-warning-primary);
+  background: #422e12;
+}
+
+.oj3[data-appearance="cyberpunk"] .oj3-error {
+  color: var(--dsw-alias-state-error-primary);
+  background: #431f36;
+}
+
+.oj3[data-appearance="cyberpunk"] .oj3-progress {
+  border-radius: 0;
+  background: repeating-linear-gradient(90deg, #365038 0 8px, #0f1510 8px 11px);
+}
+
+.oj3[data-appearance="cyberpunk"] .oj3-progress > span {
+  background: repeating-linear-gradient(90deg, var(--oj-brand) 0 8px, #0f1510 8px 11px);
+}
+
+.oj3[data-appearance="cyberpunk"] :is(button, input, textarea, select, summary, a):focus-visible {
+  outline: 2px solid var(--oj-cyber-pink);
+  outline-offset: 3px;
+}
+
+@container companion-panel (max-width: 440px) {
+  .oj3[data-appearance="cyberpunk"] .oj3-head { --oj-cyber-cut: 16px; padding: 12px 13px 22px; gap: 8px; }
+  .oj3[data-appearance="cyberpunk"] .oj3-card { --oj-cyber-cut: 13px; }
+}
+
+@media (forced-colors: active) {
+  .oj3[data-appearance="cyberpunk"],
+  .oj3[data-appearance="cyberpunk"] :is(.oj3-head, .oj3-card, .oj3-nav) {
+    color: CanvasText;
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+  .oj3[data-appearance="cyberpunk"] :is(.oj3-head, .oj3-card, .oj3-nav)::before,
+  .oj3[data-appearance="cyberpunk"] :is(.oj3-head, .oj3-card, .oj3-nav)::after { display: none; }
+  .oj3[data-appearance="cyberpunk"] .oj3-head h2 { text-shadow: none; }
+  .oj3[data-appearance="cyberpunk"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-activity-filters .oj3-btn[aria-pressed=true], .oj3-reply-like[aria-pressed=true], .oj3-primary) {
+    color: HighlightText;
+    background: Highlight;
+    outline: 1px solid Highlight;
+    box-shadow: none;
+  }
+  .oj3[data-appearance="cyberpunk"] :is(button, input, textarea, select, summary, a):focus-visible { outline-color: Highlight; }
+}

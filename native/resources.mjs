@@ -183,10 +183,19 @@ export class NativeResources {
   registerProcess(){
     if(this.process_file)return
     const directory=physical(path.join(this.runtime,'processes',hash(this.root)))
-    this.process_file=path.join(directory,process.pid+'-'+this.process_id+'.json')
-    const update=()=>{if(!this.process_file)return;const value={schema_id:'companion.runtime_process',schema_version:1,root_sha256:hash(this.root),pid:process.pid,token:this.process_id,updated_at:this.now()}
-      const tmp=this.process_file+'.tmp';fs.writeFileSync(tmp,JSON.stringify(value),{mode:0o600});fs.renameSync(tmp,this.process_file)}
-    update();this.timer=setInterval(update,10000);this.timer.unref?.()
+    const file=path.join(directory,process.pid+'-'+this.process_id+'.json'),temporary=file+'.tmp'
+    const update=()=>{
+      const value={schema_id:'companion.runtime_process',schema_version:1,root_sha256:hash(this.root),pid:process.pid,token:this.process_id,updated_at:this.now()}
+      const json=JSON.stringify(value)
+      try{fs.writeFileSync(temporary,json,{mode:0o600});fs.renameSync(temporary,file)}
+      catch(error){try{fs.unlinkSync(temporary)}catch{}return error}
+    }
+    const registrationError=update()
+    if(registrationError)throw registrationError
+    this.process_file=file
+    // A transient heartbeat write failure leaves the previous record valid.
+    this.timer=setInterval(()=>{if(this.process_file===file)update()},10000)
+    this.timer.unref?.()
   }
   isRegisteredProcessActive({pid,token}={}){
     if(!Number.isSafeInteger(pid)||pid<1||typeof token!=='string'||!/^[a-f0-9-]{36}$/.test(token))return false

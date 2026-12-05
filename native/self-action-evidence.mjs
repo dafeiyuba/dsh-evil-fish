@@ -1,4 +1,4 @@
-import {nativeActionConfirmation,nativeRecentTiebaSelfReceipts,readNativeActionRecall} from './action-recall.mjs'
+import {nativeActionConfirmation,nativeRecentTiebaSelfReceipts,readNativeActionRecall,readNativeTiebaSelfRecall} from './action-recall.mjs'
 import {NativeOutbox} from './outbox.mjs'
 import {nativeReplyFeedbackParent} from './reply-feedback.mjs'
 import {maskSpeechText} from './speech-core.mjs'
@@ -6,6 +6,8 @@ import {accountSourceUid} from './source-context.mjs'
 import {NativeStore} from './store.mjs'
 import {redactText} from './memory-rules.mjs'
 import {historyStart} from './history-window.mjs'
+import {tiebaRelationship} from './social-participation.mjs'
+import {tiebaBarRepliesIgnored,tiebaReplyPaused,tiebaThreadReplyPaused} from './tieba-target.mjs'
 
 const labels={confirmed:'平台回执已确认',submitted_unconfirmed:'已发起提交，结果待确认',not_executed:'本次未执行',rejected:'平台明确拒绝',state_verified:'已核对官方状态，本次操作未获独立确认'}
 const actionKinds=['qq.send','qq.recall','qq.mute','qq.unmute','qq.profile','tieba.reply','tieba.post','tieba.message','tieba.sign','tieba.follow','tieba.unfollow','bilibili.comment','bilibili.reply','bilibili.dynamic','bilibili.like','bilibili.coin','bilibili.share']
@@ -237,12 +239,12 @@ const ownerActionFact=(store,action)=>actionFact(store,action,{include_coordinat
 
 const publicPeerName=(store,uid)=>redactText(String(store.getPlatformIdentity('tieba',uid)?.display_name??'')).replace(/\s+/g,' ').trim().slice(0,100).toWellFormed()
 
-export function nativeTiebaExploreHistory({store,bar,now=store.now(),peers=false,after_ms}={}){
+export function nativeTiebaExploreHistory({store,bar,now=store.now(),peers=false,after_ms,acceptPeer}={}){
   const items=[],seenPeers=new Set()
   const label=value=>redactText(String(value??'')).replace(/\s+/g,' ').trim().slice(0,100).toWellFormed()
   for(const {kind,at,bar:forum,thread_id,post_id,title,peer_uid} of nativeRecentTiebaSelfReceipts({store,bar,now,peers,after_ms})){
     if(peers){
-      if(seenPeers.has(peer_uid))continue
+      if(seenPeers.has(peer_uid)||acceptPeer&&!acceptPeer({peer_uid,bar:forum,thread_id}))continue
       seenPeers.add(peer_uid)
       const name=publicPeerName(store,peer_uid)
       items.push({peer_uid,...(name?{name}:{}),at,bar:label(forum),thread_id})
@@ -258,14 +260,25 @@ export function nativeTiebaExplorePeers({store,bar,now=store.now()}={}){
   const platform=store.getDocument(settings?.platform_document_ids?.tieba??'tieba')?.value
   const account_uid=accountSourceUid(store,'tieba',platform?.account_entity_id)
   if(!account_uid)return []
-  const options={store,bar,now,peers:true},recent=nativeTiebaExploreHistory(options)
+  const ignoredPeers=new Set(store.db.prepare(`SELECT json_extract(value_json,'$.actor_uid') AS uid FROM documents
+    WHERE type='tieba_blacklist_entry' AND json_extract(value_json,'$.account_uid')=? AND
+    json_extract(value_json,'$.status')='blocked' AND json_extract(value_json,'$.official_verified_at')>0`)
+    .all(account_uid).map(row=>row.uid))
+  const config=platform.tieba
+  const acceptPeer=({peer_uid,bar:forum,thread_id})=>{
+    if(ignoredPeers.has(peer_uid)||tiebaBarRepliesIgnored(config,forum)||
+      tiebaReplyPaused(config,peer_uid,now)||tiebaThreadReplyPaused(config,thread_id,now))return false
+    return tiebaRelationship(store,{account_uid,actor_uid:peer_uid,before_at:now})?.attitude!=='disliked'
+  }
+  const options={store,bar,now,peers:true,acceptPeer},recent=nativeTiebaExploreHistory(options)
   const candidates=new Map(recent.slice(0,2).map(item=>[item.peer_uid,item]))
   const likely=store.db.prepare(`SELECT json_extract(value_json,'$.actor_uid') AS uid FROM documents WHERE type='tieba_relationship'
     AND json_extract(value_json,'$.account_uid')=? AND json_extract(value_json,'$.attitude')='liked'
     AND json_extract(value_json,'$.source_at') BETWEEN ? AND ? ORDER BY updated_at DESC,id LIMIT 8`).all(account_uid,historyStart(store),now)
   for(const {uid} of likely){
     if(candidates.has(uid)||!positiveId(uid)||uid===account_uid)continue
-    const known=readNativeTiebaSelfRecall({store,account_uid,bar,through_at:now,args:{peer_uid:uid,kind:'tieba.reply',limit:1}}).items[0]
+    const known=readNativeTiebaSelfRecall({store,account_uid,bar,through_at:now,args:{peer_uid:uid,kind:'tieba.reply',limit:5}})
+      .items.find(item=>acceptPeer({...item,peer_uid:uid}))
     if(!known)continue
     const name=publicPeerName(store,uid)
     candidates.set(uid,{peer_uid:uid,...(name?{name}:{}),at:known.at,bar:known.bar,thread_id:known.thread_id})

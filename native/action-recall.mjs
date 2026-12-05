@@ -1,5 +1,5 @@
 import {isPlainObject} from './contracts.mjs'
-import {rawText,redactText} from './memory-rules.mjs'
+import {page,rawText,redactText} from './memory-rules.mjs'
 import {validateModerationStateProof} from './qq-moderation.mjs'
 import {validateTiebaSignStateProof} from './tieba-sign-state.mjs'
 import {isCompletedShareIntent} from './sharing.mjs'
@@ -10,7 +10,7 @@ import {historyStart} from './history-window.mjs'
 import {canonicalBar} from './tieba-atmosphere.mjs'
 
 export const NATIVE_ACTION_RECALL_FIELDS=Object.freeze(['platform','kind','result','action_id','conversation','thread_id','post_id','parent_post_id','sub_reply_id','bar','title','object_id','object_type','bvid','root_reply_id','parent_reply_id','server_id','body_contains','after_ms','before_ms','include_draft','limit'])
-export const NATIVE_TIEBA_SELF_RECALL_FIELDS=Object.freeze(['thread_id','post_id','peer_uid','bar','title','kind','body_contains','include_body','include_unseen','limit','after_ms','before_ms'])
+export const NATIVE_TIEBA_SELF_RECALL_FIELDS=Object.freeze(['thread_id','post_id','peer_uid','bar','title','kind','body_contains','include_body','include_unseen','limit','after_ms','before_ms','offset','max_chars'])
 const kinds=['qq.send','qq.recall','qq.profile','qq.mute','qq.unmute','tieba.post','tieba.reply','tieba.message','tieba.sign','tieba.follow','tieba.unfollow','bilibili.comment','bilibili.reply','bilibili.dynamic','bilibili.share','bilibili.like','bilibili.coin']
 const results=['confirmed','pending','failed','draft','cancelled']
 const labels={confirmed:'回执已确认',pending:'尚未确认',failed:'未完成',draft:'原稿未提交',cancelled:'已取消'}
@@ -182,7 +182,7 @@ const publicTiebaActionKinds=['tieba.post','tieba.reply']
 const tiebaReceiptAt=`COALESCE(${receipt('readback.source_at')},a.confirmed_at)`
 const meaningful=values=>values.filter(value=>value!==undefined&&value!==null&&value!=='')
 
-function tiebaSelfReceiptItem(store,row,{account_uid,bar,peer_uid,include_body,peerHistory=false,unseen=false}){
+function tiebaSelfReceiptItem(store,row,{account_uid,bar,peer_uid,include_body,offset,max_chars,peerHistory=false,unseen=false}){
   const coordinates=JSON.parse(row.target_json),proof=JSON.parse(row.receipt_json),readback=proof.readback??{}
   const prepared=JSON.parse(row.metadata_json)?.prepared_in
   if(prepared?.visibility==='secret'||prepared?.visibility==='conversation'&&/^(?:private|dm):/.test(prepared.conversation_id??''))return null
@@ -215,11 +215,18 @@ function tiebaSelfReceiptItem(store,row,{account_uid,bar,peer_uid,include_body,p
   if(createHash('sha256').update(body).digest('hex')!==row.body_digest||readback.body_sha256!==undefined&&readback.body_sha256!==row.body_digest)return null
   if(unseen)return {kind:row.kind,thread_id,at:row.at,result:'accepted_not_visible'}
   const publishedText=include_body?body.toString('utf8'):undefined
+  let bodyPage
+  if(publishedText!==undefined){
+    // Apply redaction before slicing so a credential cannot spill across pages.
+    const {text,truncated,...paging}=page(safeText(publishedText,64000),{offset,max_chars:max_chars??600})
+    bodyPage={text,text_truncated:truncated,
+      ...(!peerHistory&&(truncated||offset!==undefined||max_chars!==undefined)?paging:{})}
+  }
   const title=safeText(coordinates.title,180)
   const anchor=parent_post_id??(row.kind==='tieba.reply'?post_id:null)
   return {kind:row.kind,bar:safeText(forum,120),...(title?{title}:{}),thread_id,post_id,
     ...(parent_post_id?{parent_post_id}:{}),...(recipient?{peer_uid:recipient}:{}),at:row.at,confirmation,
-    url:'https://tieba.baidu.com/p/'+thread_id+(anchor?'?pid='+anchor:''),...(publishedText!==undefined?{text:safeText(publishedText,600),text_truncated:publishedText.length>600}:{}),
+    url:'https://tieba.baidu.com/p/'+thread_id+(anchor?'?pid='+anchor:''),...bodyPage,
     ...(peerHistory?{parent_sub_reply_id:parent_sub_reply_id??null,total_chars:publishedText?.length??0}:{})}
 }
 
@@ -229,7 +236,7 @@ function currentTiebaAccount(store,settings){
 }
 
 function* iterateTiebaSelfReceipts({store,args={},account_uid,bar,through_at,recent=false,peers=false,peerHistory,priority_thread_id,priority_parent_id,before_at,unseen=false}){
-  const {thread_id,post_id,peer_uid,title,kind,body_contains,include_body=false,after_ms,before_ms}=args
+  const {thread_id,post_id,peer_uid,title,kind,body_contains,include_body=false,after_ms,before_ms,offset,max_chars}=args
   const observedAuthor=`COALESCE(NULLIF(${receipt('account_uid')},''),NULLIF(${receipt('readback.author_uid')},''))`
   const observedRecipients=[receipt('reply_uid'),receipt('readback.reply_uid'),receipt('readback.mention_uid')]
   const since=Math.max(historyStart(store),after_ms??0)
@@ -259,7 +266,7 @@ function* iterateTiebaSelfReceipts({store,args={},account_uid,bar,through_at,rec
   for(const row of store.db.prepare(`SELECT a.platform,a.kind,a.status,a.target_json,a.receipt_json,a.metadata_json,a.body_digest,
     CAST(a.body AS BLOB) raw_body,a.confirmed_at,${tiebaReceiptAt} at FROM actions a
     WHERE ${conditions.join(' AND ')} ORDER BY ${priority}at DESC,a.confirmed_at DESC,a.id DESC`).iterate(...params)){
-    const item=tiebaSelfReceiptItem(store,row,{account_uid,bar,peer_uid,include_body,peerHistory,unseen})
+    const item=tiebaSelfReceiptItem(store,row,{account_uid,bar,peer_uid,include_body,offset,max_chars,peerHistory,unseen})
     if(item&&(!peers||item.peer_uid))yield item
   }
 }
@@ -288,10 +295,14 @@ export function readNativeTiebaSelfRecall({store,args={},account_uid,bar,through
   const settings=store.getDocument('settings')?.value
   if(currentTiebaAccount(store,settings)!==account_uid)throw new Error('当前活动账号与贴吧资料绑定不一致')
   if(!isPlainObject(args)||Object.keys(args).some(key=>!NATIVE_TIEBA_SELF_RECALL_FIELDS.includes(key)))throw new Error('贴吧已确认发表回忆含无效字段')
-  const {thread_id,post_id,peer_uid,title,kind,body_contains,include_body=false,include_unseen=false,limit=5,after_ms,before_ms}=args
+  const {thread_id,post_id,peer_uid,title,kind,body_contains,include_body=false,include_unseen=false,limit=5,after_ms,before_ms,offset,max_chars}=args
   if(!thread_id&&!post_id&&!peer_uid&&!(args.bar&&title))throw new Error('请指定帖子、已发表楼层、真实交谈对象 UID，或吧名和完整标题')
   if(![thread_id,post_id,peer_uid].every(value=>value===undefined||asId(value)))throw new Error('帖子和 UID 必须使用完整数字字符串')
   if(kind!==undefined&&!publicTiebaActionKinds.includes(kind)||typeof include_body!=='boolean'||typeof include_unseen!=='boolean'||!Number.isSafeInteger(limit)||limit<1||limit>12)throw new Error('贴吧已确认发表回忆的类型或数量无效')
+  if(offset!==undefined||max_chars!==undefined){
+    if(!include_body||!(post_id||thread_id&&kind==='tieba.post'))throw new Error('翻页请指定已发表楼层，或用帖号和 tieba.post 精确选择主题，并开启 include_body')
+    if(offset!==undefined&&!validTime(offset)||max_chars!==undefined&&(!Number.isSafeInteger(max_chars)||max_chars<1||max_chars>1800))throw new Error('正文翻页范围无效')
+  }
   if(include_unseen&&body_contains!==undefined)throw new Error('不可见回执只提供状态，不能搜索正文')
   if(after_ms!==undefined&&!validTime(after_ms)||before_ms!==undefined&&!validTime(before_ms)||after_ms!==undefined&&before_ms!==undefined&&after_ms>before_ms)throw new Error('操作时间范围无效')
   if(title!==undefined)rawText(title,'标题',180,true)

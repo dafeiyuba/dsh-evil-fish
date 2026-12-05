@@ -1,6 +1,7 @@
 /** Owner-dashboard read model. Never attach this output to agent/tool status. */
 import {createHash} from 'node:crypto'
 import {NativeStore} from './store.mjs'
+import {NativeOutbox} from './outbox.mjs'
 import {redactText} from './memory-rules.mjs'
 import {nativeReplyFeedbackSummaries} from './reply-feedback.mjs'
 const hash=x=>createHash('sha256').update(x).digest('hex')
@@ -13,7 +14,12 @@ const isComment=a=>['tieba.reply','bilibili.comment','bilibili.reply'].includes(
 const actionThread=(target,receipt)=>identifier(target.thread_id??receipt.thread_id??receipt.readback?.thread_id)
 function ownerReason(reason){
  const text=clean(reason,320)
- return text.startsWith('本轮来信均已提交回复或明确跳过，停止追加模型确认')?'':text
+ return /^本轮来信均已(?:提交回复或明确跳过|有待发稿或结案决定)，停止追加模型确认/.test(text)?'':text
+}
+const recentTasks=(status,limit)=>[...(status.tasks??[])].sort((a,b)=>(b.updated_at??0)-(a.updated_at??0)).slice(0,Math.min(120,limit))
+export function ownerActivitySummary(status){
+ const tasks=recentTasks(status,120).map(task=>({...task,reason:ownerReason(task.reason)}))
+ return {...status,tasks,total_tasks:status.total_tasks??status.tasks?.length??0}
 }
 function activitySource(row, evidence) {
  if(row.kind!=='activity.incoming'||row.meta.execution!=='model'||!evidence||row.platform!==evidence.platform)return null
@@ -73,9 +79,13 @@ export function recordNativeTaskToolResult(store,{batch_id,call_id,name,args,val
 }
 export function ownerActivityReports(store,status,{limit=120,reply_learning}={}){
  if(!(store instanceof NativeStore))throw Error('任务详情必须来自本机原生存储')
- const selected=[...(status.tasks??[])].sort((a,b)=>(b.updated_at??0)-(a.updated_at??0)).slice(0,Math.min(120,limit)),ids=selected.map(x=>x.id)
+ const selected=recentTasks(status,limit),ids=selected.map(x=>x.id)
  if(!ids.length)return {...status,tasks:[],total_tasks:status.total_tasks??status.tasks?.length??0}
  const rows=store.db.prepare('SELECT id,platform,kind,status,target_json,CAST(body AS BLOB) AS raw_body,body_digest,metadata_json,created_at,updated_at,source_evidence_id FROM actions WHERE id IN ('+placeholders(ids.length)+')').all(...ids),byId=new Map(rows.map(r=>[r.id,{...r,body:Buffer.from(r.raw_body).toString('utf8'),meta:parse(r.metadata_json),target:parse(r.target_json)}])),batches=[...new Set(rows.map(r=>parse(r.metadata_json).batch_id).filter(Boolean))],linked=[...new Set(rows.filter(r=>parse(r.metadata_json).execution==='publication').map(r=>parse(r.target_json).action_id).filter(Boolean))]
+ const unresolvedBatches=new Set(batches.length?store.db.prepare("SELECT DISTINCT json_extract(metadata_json,'$.batch_id') batch_id FROM actions "+
+   "WHERE kind='activity.incoming' AND platform IN ('tieba','bilibili') AND status='unknown' AND json_extract(metadata_json,'$.execution')='model' "+
+   "AND json_extract(metadata_json,'$.workflow_outcome')='incoming_unresolved' AND json_extract(metadata_json,'$.batch_id') IN ("+
+   placeholders(batches.length)+')').all(...batches).map(row=>row.batch_id):[])
  const incomingIds=[...new Set([...byId.values()].filter(row=>row.kind==='activity.incoming'&&row.meta.execution==='model').map(row=>row.source_evidence_id).filter(Boolean))]
  const incomingEvidence=incomingIds.length?store.db.prepare("SELECT id,platform,substr(text,1,641) text FROM evidence WHERE id IN ("+placeholders(incomingIds.length)+") AND direction='in' AND source_type='user' AND visibility<>'secret'").all(...incomingIds):[]
  const evidenceById=new Map(incomingEvidence.map(evidence=>[evidence.id,evidence])),batchSources=new Map()
@@ -90,6 +100,11 @@ export function ownerActivityReports(store,status,{limit=120,reply_learning}={})
  }
  let actions=[]
  if(batches.length||linked.length){const clauses=[],args=[];if(batches.length){clauses.push("json_extract(metadata_json,'$.prepared_in.round_id') IN ("+placeholders(batches.length)+')');args.push(...batches)}if(linked.length){clauses.push('id IN ('+placeholders(linked.length)+')');args.push(...linked)}actions=store.db.prepare("SELECT id,platform,kind,status,target_json,CAST(body AS BLOB) raw_body,body_digest,request_digest,receipt_json,metadata_json,source_evidence_id,confirmed_at FROM actions WHERE kind NOT LIKE 'activity.%' AND ("+clauses.join(' OR ')+')').all(...args).map(r=>({...r,body:Buffer.from(r.raw_body).toString('utf8')}))}
+ const outbox=new NativeOutbox({store})
+ for(const action of actions){
+  if(action.status==='blocked'&&parse(action.metadata_json).workflow_channel_action===true)
+   action.status=outbox.get(action.id)?.status??action.status
+ }
  const likedReplies=reply_learning?.statuses(actions)
  const correctedReplies=reply_learning?.corrections?.(actions)
  const feedback=nativeReplyFeedbackSummaries(store,actions.filter(action=>action.status==='confirmed').map(action=>action.id))
@@ -108,13 +123,14 @@ export function ownerActivityReports(store,status,{limit=120,reply_learning}={})
  const tasks=selected.map(task=>{
   const row=byId.get(task.id);if(!row)return task
   const batch=row.meta.batch_id,group=events.filter(e=>(e.meta.batch_id??e.meta.round_id)===batch),attempts=new Set(group.filter(e=>e.meta.subtype==='browse_item_reserved').map(e=>e.meta.resource_id)),direct=group.filter(e=>e.meta.subtype==='task_tool_result').map(e=>e.meta.outcome),reads=new Set(direct.filter(x=>x.kind==='read').flatMap(x=>x.resource_ids??[])),started=group.filter(e=>e.meta.event_name==='activity.started').map(e=>e.source_at??e.recorded_at),start=started.length?Math.min(...started):null,end=row.meta.completed_at??Number.MAX_SAFE_INTEGER
+  const incomingUnresolved=row.kind==='activity.incoming'&&row.meta.execution==='model'&&unresolvedBatches.has(batch)
   if(task.platform==='tieba'&&start!==null&&attempts.size&&legacyReads.length<=5000)for(const r of legacyReads)if(r.recorded_at>=start&&r.recorded_at<=end&&attempts.has(r.meta.thread_id))reads.add(r.meta.thread_id)
   const related=actions.filter(a=>row.meta.execution==='publication'?a.id===row.target.action_id:parse(a.metadata_json).prepared_in?.round_id===batch).filter(a=>row.meta.execution!=='publication'||a.body_digest===row.body_digest),reports=related.slice(0,24).map(action=>actionReport(action,threadTitles,likedReplies?.get(action.id),correctedReplies?.get(action.id),feedback.get(action.id))),comments=related.filter(isComment),confirmed=related.filter(a=>a.status==='confirmed').length,pending=related.filter(a=>['queued','leased','submitting','submitted'].includes(a.status)).length,uncertain=related.filter(a=>a.status==='unknown').length
   const readKnown=direct.some(x=>x.kind==='read'&&x.operation!=='video')||task.platform==='tieba'&&start!==null&&attempts.size>0&&legacyReads.length<=5000
   const peers=batch?rows.filter(r=>parse(r.metadata_json).batch_id===batch&&parse(r.metadata_json).execution==='model').length:0
   const commentSamples=direct.reduce((n,x)=>n+(x.comment_samples??0),0)
   const notes=[...new Set(direct.filter(x=>x.kind!=='read').map(x=>x.label))].slice(0,8)
-  const summary=[];if(peers>1&&row.meta.execution==='model')summary.push('同批处理'+peers+'条消息，以下为该批结果');if(!readKnown&&attempts.size)summary.push('尝试打开'+attempts.size+(task.platform==='bilibili'?'个视频；未保存内容读取明细':'帖；未保存内容读取明细'));else if(attempts.size||reads.size){const unit=task.platform==='bilibili'?'个视频预览':'帖内容';summary.push('已读取'+reads.size+unit+(attempts.size>reads.size?'，尝试打开'+attempts.size+'个':''))}if(commentSamples)summary.push('带入'+commentSamples+'条评论供选择');if(related.length){const doneComments=comments.filter(a=>a.status==='confirmed').length,drafts=related.filter(a=>a.status==='draft').length;summary.push((doneComments?'已确认发表'+doneComments+'条回复':confirmed?'已确认'+confirmed+'项操作':'尚无确认发表')+(confirmed>doneComments&&doneComments?'，另完成'+(confirmed-doneComments)+'项操作':'')+(pending?'，待发送'+pending+'项':'')+(drafts?'，待确认原稿'+drafts+'份':'')+(uncertain?'，'+uncertain+'项结果未确认':''))}if(!summary.length&&notes.length)summary.push(notes.join('、'));if(!summary.length)summary.push(({completed:'流程已结束，旧记录未保存具体操作明细',queued:'等待执行，尚无结果',running:'正在处理，结果持续更新',unknown:'本轮未完整结束，按下面已记录结果核对',blocked:'当前受限，尚无确认结果',draft:'等待确认原稿'})[task.status]??'暂无可追溯结果')
+  const summary=[];if(peers>1&&row.meta.execution==='model')summary.push('同批处理'+peers+'条消息，以下为该批结果');if(!readKnown&&attempts.size)summary.push('尝试打开'+attempts.size+(task.platform==='bilibili'?'个视频；未保存内容读取明细':'帖；未保存内容读取明细'));else if(attempts.size||reads.size){const unit=task.platform==='bilibili'?'个视频预览':'帖内容';summary.push('已读取'+reads.size+unit+(attempts.size>reads.size?'，尝试打开'+attempts.size+'个':''))}if(commentSamples)summary.push('带入'+commentSamples+'条评论供选择');if(related.length){const doneComments=comments.filter(a=>a.status==='confirmed').length,drafts=related.filter(a=>a.status==='draft').length;summary.push((doneComments?'已确认发表'+doneComments+'条回复':confirmed?'已确认'+confirmed+'项操作':'尚无确认发表')+(confirmed>doneComments&&doneComments?'，另完成'+(confirmed-doneComments)+'项操作':'')+(pending?'，待发送'+pending+'项':'')+(drafts?'，待确认原稿'+drafts+'份':'')+(uncertain?'，'+uncertain+'项结果未确认':''))}if(!summary.length&&notes.length)summary.push(notes.join('、'));if(!summary.length&&!incomingUnresolved)summary.push(({completed:'流程已结束，旧记录未保存具体操作明细',queued:'等待执行，尚无结果',running:'正在处理，结果持续更新',unknown:'本轮未完整结束，按下面已记录结果核对',blocked:'当前受限，尚无确认结果',draft:'等待确认原稿'})[task.status]??'暂无可追溯结果')
   if(task.platform==='tieba'&&task.kind==='activity.explore'&&row.target.proactive_topic_check===true){
     const topic=related.find(a=>a.kind==='tieba.post')
     const bar=topic?parse(topic.target_json).bar:row.target.suggested_bar??row.target.bar
@@ -122,11 +138,13 @@ export function ownerActivityReports(store,status,{limit=120,reply_learning}={})
   }
   const protectedTail=/token保护上限|步骤上限|输出.*长度上限/i.test(task.reason??''),title=row.meta.execution==='publication'?(reports[0]?.label??'发表内容'):task.kind==='activity.explore'?'浏览一轮':task.kind==='activity.chat'?'主动搭话':task.kind==='activity.maintenance'?({memory:'整理记忆',mood:'观察共享心情',learning:'整理学习线索',people:'整理熟人印象'})[row.target.maintenance_kind]??'后台整理':'回应消息'
   const planned=group.find(e=>e.meta.subtype==='browse_round_started')?.meta.limits?.read??row.target.round_limits?.read_per_round,read_target=Number.isSafeInteger(planned)&&planned>0?planned:null
-  const stage=task.status==='queued'?(task.reason==='peak'?'等待谷时':'等待执行'):pending?'正在发表':uncertain||task.status==='unknown'?'结果待核对':task.status==='completed'?'已完成':task.status==='blocked'?'受限':task.status==='running'||task.status==='leased'?(task.kind==='activity.explore'&&read_target!==null&&reads.size<read_target?'正在浏览':'正在处理'):'等待处理'
+  const stage=incomingUnresolved?'有来信未完成':task.status==='queued'?(task.reason==='peak'?'等待谷时':'等待执行'):pending?'正在发表':uncertain||task.status==='unknown'?'结果待核对':task.status==='completed'?'已完成':task.status==='blocked'?'受限':task.status==='running'||task.status==='leased'?(task.kind==='activity.explore'&&read_target!==null&&reads.size<read_target?'正在浏览':'正在处理'):'等待处理'
   const progress={stage,read_target,read_current:readKnown?reads.size:['queued','leased','running'].includes(task.status)?0:null,confirmed_actions:confirmed,pending_actions:pending}
   const sources=task.kind==='activity.incoming'&&row.meta.execution==='model'?(batchSources.get(row.platform+'\0'+(batch||row.id))??[]):[]
   const finishedAt=Number.isSafeInteger(row.meta.completed_at)?row.meta.completed_at:null
-  return {...task,reason:ownerReason(task.reason),report:{title,progress,summary:summary.join('；'),reads:readKnown?reads.size:null,read_attempts:attempts.size,confirmed_actions:confirmed,confirmed_comments:comments.filter(a=>a.status==='confirmed').length,pending_actions:pending,unknown_actions:uncertain,actions:reports,actions_total:related.length,notes,finish_note:protectedTail?(/输出.*长度上限/.test(task.reason)?'单次输出达到长度限制。':/步骤上限/.test(task.reason)?'达到本轮步骤限制。':'达到单轮Token保护。')+'已停止追加思考；已确认的发表结果保留，不重跑。':task.status==='unknown'?'本轮没有正常结束；只有标为“已确认”的内容才能算已完成。':'',historical_detail_missing:!related.length&&!attempts.size&&!direct.length,model_tokens:row.meta.actual_tokens??null,model_usage_known:row.meta.usage_known===true,
+  const finishNote=incomingUnresolved?'本批有来信没有已核验的待发稿或结案决定。原来信保留，系统不会自动重跑。':
+   protectedTail?(/输出.*长度上限/.test(task.reason)?'单次输出达到长度限制。':/步骤上限/.test(task.reason)?'达到本轮步骤限制。':'达到单轮Token保护。')+'已停止追加思考；已确认的发表结果保留，不重跑。':task.status==='unknown'?'本轮没有正常结束；只有标为“已确认”的内容才能算已完成。':''
+  return {...task,reason:ownerReason(task.reason),report:{title,progress,summary:summary.join('；'),reads:readKnown?reads.size:null,read_attempts:attempts.size,confirmed_actions:confirmed,confirmed_comments:comments.filter(a=>a.status==='confirmed').length,pending_actions:pending,unknown_actions:uncertain,actions:reports,actions_total:related.length,notes,finish_note:finishNote,...(incomingUnresolved?{incoming_unresolved:true}:{}),historical_detail_missing:!incomingUnresolved&&!related.length&&!attempts.size&&!direct.length,model_tokens:row.meta.actual_tokens??null,model_usage_known:row.meta.usage_known===true,
    sources:sources.slice(0,3),sources_total:sources.length,started_at:start,finished_at:finishedAt,reason_detail:ownerReason(row.meta.last_error)}}
  })
  return {...status,tasks,total_tasks:status.total_tasks??status.tasks?.length??0,details_scope:'local_owner_only'}

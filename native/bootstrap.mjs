@@ -31,7 +31,7 @@ export async function openNativeInstallation(options={}){
   }
   if(!exists&&fs.existsSync(paths.root)&&fs.readdirSync(paths.root).length)throw new Error('此目录仍有待转换资料；请先完成离线原生迁移。没有创建新默认稿或读取旧插件。')
   const store=new NativeStore({file:paths.store_file,create:!exists})
-  try{initNativeDefaults(store)
+  try{initNativeDefaults(store,{optionalModules:true})
     return {...paths,store,audit_only}
   }catch(error){store.close();throw error}
 }

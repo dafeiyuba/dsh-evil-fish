@@ -19,6 +19,10 @@ const sidOf = value => value?.agent?.session?.header?.id??value?.agent?.session?
 const sessionOf = value=>value?.agent?.session??value?.session??value
 const textOf = content=>typeof content==='string'?content:Array.isArray(content)?content.filter(block=>block?.type==='text'&&typeof block.text==='string').map(block=>block.text).join('\n'):''
 const SOURCE_KIND='plugin:companion-memory'
+export function isNativeMemorySnapshot(message){
+  return message?.source?.kind===SOURCE_KIND&&message.source.form==='snapshot'&&Array.isArray(message.source.evidence_ids)&&
+    typeof message.id==='string'&&/^memory-snapshot:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(message.id)
+}
 const RECALL_LIMIT=10
 const CONTEXT_FIELDS=['session_id','workspace_id','source_session_id','platform','conversation_id','actor_uid','actor_entity_id','owner_authorized','include_secret','allow_global_summary','memory_only','query','read_memory','write_memory']
 const SEARCH_FIELDS=['query','platform','conversation_id','since','until','limit','max_chars','entity_id','level','project','goal']

@@ -4,7 +4,7 @@ import { NativeMemoryRuntime } from './memory-runtime.mjs'
 import {identifyGameWiki} from './game-wiki.mjs'
 import { isPlainObject,stringifyJson } from './contracts.mjs'
 import { valleyDecision } from '../policy.mjs'
-import {scopeNativeToolDefinitions} from './tool-scope.mjs'
+import {moduleToolPlatform,scopeNativeToolDefinitions} from './tool-scope.mjs'
 import {NATIVE_SOURCE_CONTEXT_GUIDE,NATIVE_SELF_ACTION_GUIDE} from './source-context.mjs'
 import {dedupeTiebaIncomingHistory,NATIVE_MAINTENANCE_READ_GUIDE,SOCIAL_REPLY_CONCISION_GUIDE,TIEBA_REPLY_FOCUS_GUIDE} from './task-prompt.mjs'
 import {effectiveActivityPolicy,restoreExpiredBudgetOverrides} from './budget-override.mjs'
@@ -37,11 +37,13 @@ const short=(value,limit)=>{if(value===undefined||value===null)return '';if(type
  * hooks bind real SDK sources, apply monotonic execution guards and assemble
  * stable persona plus a small task-related context. */
 export function installNativeRuntimeHooks(ctx,options={}){
-  fields(options,['store','profiles','people','memory_runtime','qq','activity','session_runner','money_budget','mood','affect','speech','references','learning','social','interest_context','interest_tool_available','commitment_context','commitment_tool_available','research_tool_available','drawing_tool_available','self_action_context','self_action_verify_stream','host_context_resolver','persona_resolver','qq_current_authority','qq_group_operator_authority','qq_moderation_authority','qq_moderation_lookup_authority','qq_management_authority','qq_publication_authority','maintenance_guard','tool_profile','on_image_viewed','now','register_memory_tools','register_profile_tool','register_image_tool','channel_model'])
+  fields(options,['store','profiles','people','memory_runtime','qq','activity','session_runner','money_budget','mood','affect','speech','references','learning','social','interest_context','interest_tool_available','commitment_context','commitment_tool_available','research_tool_available','drawing_tool_available','self_action_context','self_action_verify_stream','host_context_resolver','persona_resolver','qq_current_authority','qq_group_operator_authority','qq_moderation_authority','qq_moderation_lookup_authority','qq_management_authority','qq_publication_authority','maintenance_guard','tool_profile','on_image_viewed','now','register_memory_tools','register_profile_tool','register_image_tool','channel_model','channel_workflow_available','enabled_channel_modules','autonomous_public_read_platforms','local_command_response'])
   const {store,profiles,memory_runtime:memory,qq,session_runner:runner}=options
   if(!(store instanceof NativeStore)||!(profiles instanceof NativeProfileService)||!(memory instanceof NativeMemoryRuntime)||profiles.store!==store||memory.store!==store)throw new Error('运行钩子必须使用同一NativeStore的原生人设和记忆服务')
+  if(options.local_command_response!==undefined&&typeof options.local_command_response!=='function')throw new Error('本机命令回执必须由可信宿主提供')
   if(options.host_context_resolver!==undefined&&typeof options.host_context_resolver!=='function')throw new Error('host_context_resolver必须为可信宿主函数')
   if(options.tool_profile!==undefined&&typeof options.tool_profile!=='function')throw new Error('tool_profile必须为可信宿主函数')
+  if(options.enabled_channel_modules!==undefined&&typeof options.enabled_channel_modules!=='function')throw new Error('渠道模块状态必须由可信宿主提供')
   if(options.qq_group_operator_authority!==undefined&&typeof options.qq_group_operator_authority!=='function')throw new Error('QQ 群主人权限必须由可信宿主函数核验')
   if(options.qq_moderation_authority!==undefined&&typeof options.qq_moderation_authority!=='function')throw new Error('qq_moderation_authority必须为可信宿主函数')
   if(installed.has(ctx))return installed.get(ctx)
@@ -93,6 +95,8 @@ export function installNativeRuntimeHooks(ctx,options={}){
     const resolved=context({agent})
     return platform(agent)==='tieba'&&!resolved.memory_only&&!resolved.conversation_id?.startsWith('dm:')?tiebaPrivateOperatorGuide(store):''
   }})
+  if(options.channel_workflow_available)section({name:'companion:channel-workflow-guide',order:142,text:({agent}={})=>
+    options.channel_workflow_available(agent)!==true?'':'本轮已关联渠道任务。先用 companion_channel_decision 的 list 核对原事件。要回复、明确婉拒或执行自主行动时，先为正确的原事件登记决定，再使用原渠道工具。只继续了解或沉默也可以登记。'})
   const memoryGuide=({agent}={})=>{
     const task=runner?.task(sidOf(agent))
     if(task?.maintenance_kind==='people')return ''
@@ -183,7 +187,8 @@ export function installNativeRuntimeHooks(ctx,options={}){
       task.batch.tasks.length>0&&task.batch.tasks.every(item=>item.metadata?.trigger==='manual')
     const socialTools=manualTiebaIncoming?names.filter(name=>name!=='companion_participation'):names
     const research=options.research_tool_available?.(agent)===true?['companion_research']:[]
-    return new Set([...memoryOnly,'game_wiki_search','companion_persona','companion_expression','companion_learning','qq_read_asset','search_meme_wiki',...research,...interestTools,...socialTools])
+    const decisions=options.channel_workflow_available?.(agent)===true?['companion_channel_decision']:[]
+    return new Set([...memoryOnly,'game_wiki_search','companion_persona','companion_expression','companion_learning','qq_read_asset','search_meme_wiki',...research,...interestTools,...socialTools,...decisions])
   }
   const toolScopes=new Map()
   const releaseTools=agent=>{const off=toolScopes.get(agent);if(!off)return;toolScopes.delete(agent);for(const dispose of off.reverse())dispose()}
@@ -205,7 +210,7 @@ export function installNativeRuntimeHooks(ctx,options={}){
     const scoped=agent.ctx?.tools
     if(typeof scoped?.restrict!=='function'||typeof scoped?.register!=='function')throw new Error('当前SDK缺少智能体独立工具注册接口')
     const globalNames=new Set(ctx.tools.definitions().map(tool=>tool.name))
-    const tools=scopeNativeToolDefinitions(ctx.tools.definitions(agent).filter(tool=>names.has(tool.name)),task?.batch.platform??platform(agent),options.tool_profile?.(task)??{})
+    const tools=scopeNativeToolDefinitions(ctx.tools.definitions(agent).filter(tool=>names.has(tool.name)),task?.batch.platform??platform(agent),options.tool_profile?.(task)??{},options.enabled_channel_modules?.(),options.autonomous_public_read_platforms?.(agent))
     const off=[scoped.restrict({allow:tools.map(tool=>tool.name).filter(name=>globalNames.has(name))})]
     toolScopes.set(agent,off)
     try{for(const tool of tools)off.push(scoped.register(tool,{when:()=>{
@@ -216,6 +221,8 @@ export function installNativeRuntimeHooks(ctx,options={}){
   }
   const guard=ctx.tools.guard(exec=>{
     const sid=sidOf(exec),task=runner?.task(sid)
+    const module=moduleToolPlatform(exec.name)
+    if(module&&options.enabled_channel_modules?.().includes(module)===false)return '请先在模块管理启用该平台'
     if(exec.name==='companion_people_summary'&&(!task||task.maintenance_kind!=='people'||options.tool_profile?.(task)?.people_maintenance!==true))return '熟人摘要只用于本轮已授权的闭门维护。'
     if(task&&!allowed(exec.agent).has(exec.name))return '当前短任务未授权此工具；只用本平台统一入口。'
     if(task){const denied=options.maintenance_guard?.(task.batch,exec.name,exec.arguments);if(denied)return denied}
@@ -224,6 +231,7 @@ export function installNativeRuntimeHooks(ctx,options={}){
     const verifiedAdmin=chat?.startsWith('private:')&&current.owner_authorized===true&&qq?.isTurnAdmin(sid)&&(!options.qq_current_authority||!!options.qq_current_authority(exec,current))
       ||chat?.startsWith('group:')&&options.qq_group_operator_authority?.(exec,current)===true
     if(chat&&!task&&!verifiedAdmin){
+      if(exec.name==='companion_channel_decision'&&options.channel_workflow_available?.(exec.agent)===true)return
       if(options.qq_publication_authority?.(exec)===true)return
       if(options.qq_management_authority?.(exec)===true)return
       if(options.qq_moderation_lookup_authority?.(exec)===true)return
@@ -249,17 +257,30 @@ export function installNativeRuntimeHooks(ctx,options={}){
       if(tool.name==='companion_research')return options.research_tool_available?.(input?.agent)===true
       if(tool.name==='companion_generate_image')return options.drawing_tool_available?.(input?.agent)===true
       return true
-    });if(!names)return{...assembly,tools};return{...assembly,tools:scopeNativeToolDefinitions(tools.filter(tool=>names.has(tool.name)),stage,profile)}
+    });
+    const enabledChannels=options.enabled_channel_modules?.()
+    if(!names&&!enabledChannels)return{...assembly,tools}
+    return {...assembly,tools:scopeNativeToolDefinitions(names?tools.filter(tool=>names.has(tool.name)):tools,names?stage:undefined,profile,enabledChannels,options.autonomous_public_read_platforms?.(input?.agent))}
   })
+  const channelModulePaused=(sid,task)=>{
+    if(task?.maintenance_kind||!options.enabled_channel_modules)return false
+    const channel=task?.batch.platform??(qq?.chatForSession(sid)?'qq':null)
+    return !!channel&&!options.enabled_channel_modules().includes(channel)
+  }
   on('agent/pre-step',async(payload,next)=>{
     if(!store.readOnly)restoreExpiredBudgetOverrides({store,now})
     const {agent,messages=[],turn,step,signal}=payload
-    qq?.admitMessages(agent,messages)
     const sid=sidOf(agent)
+    const pending=runner?.task(sid)
+    if(channelModulePaused(sid,pending)){
+      if(pending)pending.stop_reason='渠道模块已暂停，保留原任务'
+      return {kind:'reject'}
+    }
+    qq?.admitMessages(agent,messages)
     if(!runner?.task(sid)&&!qq?.chatForSession(sid)&&!hostContexts.has(sid)&&options.host_context_resolver){
       const human=[...messages].reverse().find(message=>message?.role==='user'&&message.source?.kind==='user')
       if(human){const inputText=Array.isArray(human.content)?human.content.filter(block=>block?.type==='text'&&typeof block.text==='string').map(block=>block.text).join('\n').slice(0,2400):''
-        const resolved=options.host_context_resolver({agent},{session_id:sid,turn,step,producer:human.source,source_message_id:human.id,source_text:inputText,purpose:'sdk-consumed-input'})
+        const resolved=options.host_context_resolver({agent},{session_id:sid,turn,step,producer:human.source,source_message_id:human.id,source_text:inputText,source_batch_size:messages.length,purpose:'sdk-consumed-input'})
         if(resolved!==undefined&&resolved!==null){if(!isPlainObject(resolved)||typeof resolved.then==='function')throw new Error('可信host能力必须同步提供');hostContexts.set(sid,Object.freeze({...pickContext(resolved),session_id:sid}))}
       }
     }
@@ -278,6 +299,9 @@ export function installNativeRuntimeHooks(ctx,options={}){
     learning('admit',agent,decision.messages??messages,{context:context({agent}),task:runner?.task(sid),memory,qq,turn})
     return memory.beforeFetch(agent,decision,{refresh:task?.reused===true&&step===1})
   })
+  on('agent/turn-stopping',async({agent,turn,signal})=>{
+    try{await runner?.repairIncomingTurn(agent,{turn,signal})}catch{warn()}
+  })
   on('agent/request',async(payload,next)=>{
     await runner?.onRequest(payload.agent,payload);options.money_budget?.onRequest(payload)
     affect('request',payload.agent,payload)
@@ -289,6 +313,14 @@ export function installNativeRuntimeHooks(ctx,options={}){
     const task=runner?.task(request?.sessionId),chat=qq?.chatForSession(request?.sessionId)
     return (async function*(){
       let loop=false,sdk;try{sdk=await runner?.controller?.sdk?.();loop=sdk?.isAgentLoopRequest?.(request)===true}catch{warn()}
+      if(loop&&!task&&!chat){
+        const response=options.local_command_response?.(request)
+        if(typeof response==='string'&&response){
+          yield {type:'text-delta',index:0,text:response}
+          yield {type:'finish',reason:{kind:'stop'}}
+          return
+        }
+      }
       let deliver=next,active=request
       if(loop&&Array.isArray(request.messages)&&!task?.maintenance_kind){
         const agent=runner?.controller?.get(request.sessionId)??ctx.get?.('agents')?.get(request.sessionId),since=agent&&platform(agent)!==null?historyStart(store):0
@@ -310,6 +342,7 @@ export function installNativeRuntimeHooks(ctx,options={}){
       const through=task?(start=>runner.stream(active,start,{is_loop_request:loop})):undefined
       const money=options.money_budget
       const invoke=()=>{
+        if(channelModulePaused(active.sessionId,task))throw new Error('渠道模块已暂停，未发起新的模型调用')
         if(money&&isMoneyBudgetProvider(active.provider)&&(task||chat||money.enabled()))return money.stream(active,deliver,{scope:task?'activity':chat?'qq':'harness',platform:task?.batch.platform??(chat?'qq':'harness'),through})
         return through?through(deliver):deliver()
       }

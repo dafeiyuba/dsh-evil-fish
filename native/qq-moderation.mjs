@@ -121,11 +121,11 @@ export class NativeQQModeration{
     return {...prepared,action:this.qq.outbox.get(prepared.action.id)}
   }
   _authority(action){const signed=action.metadata?.moderation_grant;if(!isPlainObject(signed))throw deny('禁言动作缺少本实例真实指令授权');const{signature,...grant}=signed;if(signature!==this._mac(grant)||grant.request_digest!==action.request_digest)throw deny('禁言指令不属于本实例或已被改动，未自动恢复执行');const intent=moderationTarget(action.kind,action.target);this._check(intent,grant.source,{queued:true});return {intent,source:grant.source}}
-  async _read(action,params){const q=this.qq;if(!q.connection?.connected)throw deny('QQ桥未连接');const frame=await q.connection.call(action,params);if(frame?.status!=='ok'||frame.retcode!==0||!isPlainObject(frame.data))throw deny('官方群成员状态尚未获得明确回执');return frame.data}
+  async _read(action,params){const q=this.qq;if(!q.moduleEnabled()||!q.connection?.connected)throw deny('QQ桥未连接');const frame=await q.connection.call(action,params);if(frame?.status!=='ok'||frame.retcode!==0||!isPlainObject(frame.data))throw deny('官方群成员状态尚未获得明确回执');return frame.data}
   _member(data,group,member){if(String(data.group_id)!==group||String(data.user_id)!==member||!['member','admin','owner'].includes(data.role))throw deny('官方成员身份或角色缺失，未猜测');return data}
   async _roles(intent){const q=this.qq,group=intent.conversation_id.slice(6),login=await this._read('get_login_info',{});if(String(login.user_id)!==q.self_uid)throw deny('当前桥账号与已绑定机器人不同');const bot=this._member(await this._read('get_group_member_info',{group_id:group,user_id:q.self_uid,no_cache:true}),group,q.self_uid),member=this._member(await this._read('get_group_member_info',{group_id:group,user_id:intent.member_uid,no_cache:true}),group,intent.member_uid);if(!['admin','owner'].includes(bot.role)||!(member.role==='member'||bot.role==='owner'&&member.role==='admin'))throw deny('机器人管理员只能管理普通成员；机器人群主可管理管理员，永远不能管理群主');return {bot,member}}
   async dispatch(action){
-    const q=this.qq;if(!q.connection?.connected)return action
+    const q=this.qq;if(!q.moduleEnabled()||!q.connection?.connected)return action
     let lease,started=false,requested_at=0,roles
     try{
       lease=q.outbox.lease(action.id,{authorization:action.approval_token,expected_digest:action.request_digest});if(!lease.allowed)return lease.action

@@ -1,0 +1,217 @@
+.oj3[data-appearance="isometric"] {
+  --oj-iso-plane: #101d2b;
+  --oj-iso-grid: rgba(100, 216, 199, .13);
+  --oj-iso-ink: #e3f3fc;
+  --oj-iso-inset: #203b50;
+  --oj-iso-blue: #7aa7f8;
+  --oj-iso-rim: #4c6f82;
+  --oj-iso-on-brand: #101d2b;
+  --oj-iso-success: #9be6d7;
+  --oj-iso-success-bg: #214544;
+  --oj-iso-warning: #f1d59a;
+  --oj-iso-warning-bg: #46392d;
+  --oj-iso-error: #ffb3ca;
+  --oj-iso-error-bg: #483043;
+  --oj-border: #3a5968;
+  --oj-muted: #abcad6;
+  --oj-brand: #64d8c7;
+  --oj-bg: #172d40;
+  padding: clamp(12px, 2.5vw, 25px);
+  border: 1px solid var(--oj-border);
+  border-radius: 14px;
+  color-scheme: dark;
+  color: var(--oj-iso-ink);
+  background-color: var(--oj-iso-plane);
+  background-image:
+    linear-gradient(90deg, var(--oj-iso-grid) 1px, transparent 1px),
+    linear-gradient(var(--oj-iso-grid) 1px, transparent 1px),
+    radial-gradient(ellipse at 76% 8%, #254c5b 0, transparent 57%);
+  background-size: 32px 32px, 32px 32px, auto;
+}
+.oj3[data-appearance="isometric"] .oj3-head {
+  --oj-iso-scene-wide: clamp(138px, 44cqi, 340px);
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--oj-iso-scene-wide);
+  grid-template-rows: 1fr auto;
+  align-items: end;
+  gap: 9px 6px;
+  min-block-size: clamp(164px, 28cqi, 213px);
+  margin: 0 0 12px;
+  padding: 13px 13px 16px;
+  border-block-end: 1px solid var(--oj-border);
+}
+.oj3[data-appearance="isometric"] :is(.oj3-identity, .oj3-head > :first-child) {
+  z-index: 1;
+  grid-column: 1;
+  grid-row: 1;
+  min-inline-size: 0;
+}
+.oj3[data-appearance="isometric"] .oj3-head h2 {
+  font-size: clamp(31px, 7.5cqi, 64px);
+  font-weight: 850;
+  line-height: .98;
+  letter-spacing: -.065em;
+  text-wrap: balance;
+}
+.oj3[data-appearance="isometric"] .oj3-head-actions {
+  z-index: 1;
+  grid-column: 1;
+  grid-row: 2;
+  justify-content: flex-start;
+  align-items: end;
+}
+.oj3[data-appearance="isometric"] .oj3-iso-scene {
+  position: absolute;
+  z-index: 0;
+  inset-inline-end: 0;
+  inset-block: 0 3px;
+  inline-size: var(--oj-iso-scene-wide);
+  border-radius: 12px;
+  background: radial-gradient(ellipse at 53% 58%, #305d69 0%, rgba(48, 93, 105, .48) 32%, transparent 70%);
+  pointer-events: none;
+}
+.oj3[data-appearance="isometric"] .oj3-iso-scene::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 15%;
+  inset-block-end: -3%;
+  inline-size: 69%;
+  aspect-ratio: 1;
+  border: 1px solid #6adccc;
+  background-color: #20374c;
+  background-image:
+    linear-gradient(90deg, rgba(100, 216, 199, .34) 1px, transparent 1px),
+    linear-gradient(rgba(100, 216, 199, .34) 1px, transparent 1px);
+  background-size: 19px 19px;
+  transform: perspective(550px) rotateX(62deg) rotateZ(45deg);
+  transform-origin: center;
+  box-shadow: 0 0 32px rgba(100, 216, 199, .27);
+}
+.oj3[data-appearance="isometric"] .oj3-iso-tower {
+  --oj-iso-height: 98px;
+  --oj-iso-width: 59px;
+  --oj-iso-ridge: 16px;
+  --oj-iso-side: #345b6d;
+  --oj-iso-front: #61cabe;
+  --oj-iso-top: #92e4d8;
+  position: absolute;
+  inline-size: var(--oj-iso-width);
+  block-size: var(--oj-iso-height);
+  background-image: linear-gradient(90deg, var(--oj-iso-side) 50%, var(--oj-iso-front) 50%);
+  clip-path: polygon(50% 0, 100% var(--oj-iso-ridge), 100% calc(100% - var(--oj-iso-ridge)), 50% 100%, 0 calc(100% - var(--oj-iso-ridge)), 0 var(--oj-iso-ridge));
+}
+.oj3[data-appearance="isometric"] .oj3-iso-tower::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  block-size: calc(var(--oj-iso-ridge) * 2);
+  background: var(--oj-iso-top);
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+.oj3[data-appearance="isometric"] .oj3-iso-tower--mint { inset-inline-start: 42%; inset-block-end: 30%; }
+.oj3[data-appearance="isometric"] .oj3-iso-tower--short {
+  --oj-iso-height: 57px;
+  --oj-iso-width: 43px;
+  --oj-iso-ridge: 11px;
+  --oj-iso-side: #254d64;
+  --oj-iso-front: #4aa99f;
+  --oj-iso-top: #7ed8c9;
+  inset-inline-start: 26%;
+  inset-block-end: 19%;
+}
+.oj3[data-appearance="isometric"] .oj3-iso-tower--blue {
+  --oj-iso-height: 73px;
+  --oj-iso-width: 48px;
+  --oj-iso-ridge: 13px;
+  --oj-iso-side: #3a5c91;
+  --oj-iso-front: #7aa7f8;
+  --oj-iso-top: #a3c5ff;
+  inset-inline-start: 64%;
+  inset-block-end: 24%;
+}
+.oj3[data-appearance="isometric"] .oj3-iso-scene::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 63%;
+  inset-block-start: 15%;
+  inline-size: 8px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--oj-brand);
+  box-shadow: 0 0 0 9px rgba(100, 216, 199, .15), 0 0 18px var(--oj-brand);
+}
+.oj3[data-appearance="isometric"] .oj3-nav {
+  margin-block-end: 17px;
+  padding: 5px;
+  border: 1px solid var(--oj-border);
+  border-radius: 9px;
+  background: var(--oj-bg);
+}
+.oj3[data-appearance="isometric"] :is(.oj3-tab, .oj3-subtab) { border-radius: 6px; }
+.oj3[data-appearance="isometric"] .oj3-tab { white-space: normal; }
+.oj3[data-appearance="isometric"] :is(.oj3-tab:not([aria-selected=true]), .oj3-subtab:not([aria-selected=true])):hover:not(:disabled) { background: var(--oj-iso-inset); }
+.oj3[data-appearance="isometric"] .oj3-card {
+  margin-block-end: 17px;
+  border: 1px solid var(--oj-border);
+  border-radius: 12px;
+  background: var(--oj-bg);
+  box-shadow: 0 12px 28px rgba(2, 16, 27, .37);
+}
+.oj3[data-appearance="isometric"] .oj3-card > h3 {
+  padding: 0 0 9px;
+  border-block-end: 1px solid var(--oj-border);
+  color: var(--oj-iso-ink);
+  font-size: 18px;
+  font-weight: 780;
+}
+.oj3[data-appearance="isometric"] :is(.oj3-field, .oj3-btn, .oj3-subtab, .oj3-setting-fold, .oj3-task-result, .oj3-learning-card, .oj3-gallery-item, .oj3-gallery-preview, .oj3-setting-help-text) {
+  border-color: var(--oj-border);
+  border-radius: 8px;
+  color: inherit;
+  background: var(--oj-iso-inset);
+}
+.oj3[data-appearance="isometric"] .oj3-btn:hover:not(:disabled) { border-color: var(--oj-iso-blue); }
+.oj3[data-appearance="isometric"] :is(.oj3-subtab[aria-selected=true], .oj3-btn[aria-pressed=true]) {
+  color: var(--oj-brand);
+  border-color: var(--oj-brand);
+  background: var(--oj-iso-plane);
+}
+.oj3[data-appearance="isometric"] :is(.oj3-primary, .oj3-primary:hover:not(:disabled), .oj3-tab[aria-selected=true]) {
+  border-color: var(--oj-brand);
+  color: var(--oj-iso-on-brand);
+  background: var(--oj-brand);
+}
+.oj3[data-appearance="isometric"] :is(.oj3-stat, .oj3-note, .oj3-badge, .oj3-recent-source) { background: var(--oj-iso-inset); }
+.oj3[data-appearance="isometric"] .oj3-stat { border-block-start: 2px solid var(--oj-brand); }
+.oj3[data-appearance="isometric"] .oj3-stat:nth-child(2n) { border-color: var(--oj-iso-blue); }
+.oj3[data-appearance="isometric"] .oj3-badge { border: 1px solid var(--oj-border); }
+.oj3[data-appearance="isometric"] :is(.oj3-success, .oj3-activity-state[data-tone=success], .oj3-learning-card .oj3-learning-status[data-status=active]) { color: var(--oj-iso-success); }
+.oj3[data-appearance="isometric"] .oj3-activity-state[data-tone=success] { background: var(--oj-iso-success-bg); }
+.oj3[data-appearance="isometric"] .oj3-activity-state[data-tone=warning] { color: var(--oj-iso-warning); background: var(--oj-iso-warning-bg); }
+.oj3[data-appearance="isometric"] .oj3-error { color: var(--oj-iso-error); background: var(--oj-iso-error-bg); }
+.oj3[data-appearance="isometric"] :is(button, input, textarea, select, summary, a):focus-visible { outline: 2px solid var(--oj-brand); outline-offset: 3px; }
+@container companion-panel (max-width: 520px) {
+  .oj3[data-appearance="isometric"] .oj3-head {
+    --oj-iso-scene-wide: min(49cqi, 164px);
+    grid-template-columns: minmax(0, 1fr) var(--oj-iso-scene-wide);
+    min-block-size: 153px;
+    padding-inline: 8px;
+  }
+  .oj3[data-appearance="isometric"] :is(.oj3-identity, .oj3-head > :first-child) { padding-block-end: 6px; }
+  .oj3[data-appearance="isometric"] .oj3-head-actions { grid-column: 1 / -1; }
+  .oj3[data-appearance="isometric"] .oj3-iso-scene { inset-block-end: 44px; }
+  .oj3[data-appearance="isometric"] .oj3-iso-scene::before { inset-block-end: -1%; }
+  .oj3[data-appearance="isometric"] .oj3-iso-tower { transform: scale(.68); transform-origin: bottom left; }
+}
+@media (forced-colors: active) {
+  .oj3[data-appearance="isometric"] { border-color: CanvasText; background: Canvas; }
+  .oj3[data-appearance="isometric"] .oj3-iso-scene { display: none; }
+  .oj3[data-appearance="isometric"] .oj3-card { box-shadow: none; border-color: CanvasText; }
+  .oj3[data-appearance="isometric"] :is(.oj3-primary, .oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-btn[aria-pressed=true]) {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+  .oj3[data-appearance="isometric"] :is(button, input, textarea, select, summary, a):focus-visible { outline: 2px solid Highlight; outline-offset: 3px; }
+}

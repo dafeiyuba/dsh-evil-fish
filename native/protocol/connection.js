@@ -185,6 +185,7 @@ export class OneBotConnection {
         }
         const socket = this.socket;
         this.socket = undefined;
+        this.setConnected(false);
         if (socket !== undefined) {
             socket.removeAllListeners();
             try {
@@ -263,6 +264,10 @@ export class OneBotConnection {
             this.log('error', 'reverse WS server error: ' + describeError(error) + (ref !== undefined ? '（参考号 ' + ref + '）' : '') + errorStack(error));
         });
         server.on('connection', (socket, request) => {
+            if (this.config.enabled?.() === false) {
+                socket.close(1008, 'channel disabled');
+                return;
+            }
             const expected = Buffer.from('Bearer ' + this.config.accessToken, 'utf8');
             const provided = Buffer.from(request.headers.authorization ?? '', 'utf8');
             if (expected.length !== provided.length || !timingSafeEqual(expected, provided)) {
@@ -363,7 +368,7 @@ export class OneBotConnection {
     }
     // ------------------------------------------------------------------ forward
     connectForwardOnce() {
-        if (this.stopping)
+        if (this.stopping || this.socket !== undefined || this.config.enabled?.() === false)
             return;
         const url = this.config.url;
         const headers = {};
@@ -380,6 +385,10 @@ export class OneBotConnection {
         }
         this.socket = socket;
         socket.on('open', () => {
+            if (this.stopping || this.socket !== socket || this.config.enabled?.() === false) {
+                socket.close();
+                return;
+            }
             this.reconnectAttempts = 0;
             // W2-④: a successful dial (initial, ladder retry, or self-heal) fully
             // restores normal reconnect semantics and resets the self-heal budget.
@@ -393,7 +402,10 @@ export class OneBotConnection {
             this.setConnected(true);
             this.startHeartbeat();
         });
-        socket.on('message', data => this.onFrame(data));
+        socket.on('message', data => {
+            if (!this.stopping && this.socket === socket && this.config.enabled?.() !== false)
+                this.onFrame(data);
+        });
         socket.on('pong', () => {
             if (this.socket !== socket)
                 return; // stale socket: a newer dial owns the timestamps
@@ -515,6 +527,10 @@ export class OneBotConnection {
     startHeartbeat() {
         this.stopHeartbeat();
         this.heartbeatTimer = setInterval(() => {
+            if (this.config.enabled?.() === false) {
+                void this.stop().catch(() => {});
+                return;
+            }
             const socket = this.socket;
             if (socket === undefined)
                 return;

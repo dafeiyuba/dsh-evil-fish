@@ -1,6 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {assertTiebaPublishableBody} from './tieba-media.mjs'
 import {canonicalBar} from './tieba-atmosphere.mjs'
+import {nativeModuleEnabled,nativePlatformDocument} from './channel-modules.mjs'
 
 const SOURCE='native_scheduled_tieba_replies'
 const RECEIPT_FRESH_MS=60000
@@ -76,9 +77,9 @@ export class NativeScheduledReplies{
   }
   _view(plan,status){return {status,schedule_id:plan.schedule_id,thread_id:plan.thread_id,bar:plan.bar,interval_seconds:plan.interval_seconds,first_at:new Date(plan.first_at).toISOString(),ends_at:new Date(plan.expires_at).toISOString()}}
   _gate(){
-    const state=this.store.getDocument('platform-state-tieba')?.value??{},settings=this.store.getDocument('settings')?.value,activity=this.store.getDocument('activity')?.value,cfg=this.store.getDocument('tieba')?.value
+    const state=this.store.getDocument('platform-state-tieba')?.value??{},activity=this.store.getDocument('activity')?.value,cfg=nativePlatformDocument(this.store,'tieba')?.value
     const blocked=this.store.getDocument('activity:state')?.value.blocks?.some(row=>row.platform==='tieba'&&(row.until==null||row.until>this.now()))
-    return settings?.enabled===true&&activity?.enabled===true&&cfg?.enabled===true&&cfg.tieba?.permissions?.reply===true&&!state.verification_required&&!(state.paused_until>this.now())&&!blocked?'ready':'paused'
+    return nativeModuleEnabled(this.store,'tieba')&&activity?.enabled===true&&cfg?.tieba?.permissions?.reply===true&&!state.verification_required&&!(state.paused_until>this.now())&&!blocked?'ready':'paused'
   }
   async _stop(plan,reason){
     const key=plan.id+':stopped'

@@ -1,0 +1,150 @@
+.oj3[data-appearance="glass"] {
+  --oj-ink: #242143;
+  --oj-muted: #4b4362;
+  --oj-brand: #4a3496;
+  --oj-border: #62518145;
+  --oj-bg: #f7f3ff;
+  --oj-glass-rim: #ffffffb8;
+  --oj-glass-raised: 0 12px 34px #53437922, inset 0 1px 0 #ffffff80;
+  color: var(--oj-ink);
+  color-scheme: light;
+  padding: clamp(14px, 3.8cqi, 32px);
+  border: 1px solid var(--oj-glass-rim);
+  border-radius: 26px;
+  background:
+    radial-gradient(ellipse 53% 360px at 8% 26px, #ff9b8b, transparent 100%),
+    radial-gradient(ellipse 65% 500px at 98% 10%, #ae90ff, transparent 88%),
+    radial-gradient(ellipse 66% 515px at 52% 470px, #78e5d4, transparent 95%),
+    radial-gradient(ellipse 53% 580px at 96% 840px, #dbc9fa, transparent 90%),
+    #e5e1ff;
+}
+
+.oj3[data-appearance="glass"] .oj3-head {
+  align-items: flex-start;
+  min-height: 160px;
+  padding: clamp(20px, 4.5cqi, 36px);
+  border-radius: 24px;
+}
+
+.oj3[data-appearance="glass"] .oj3-identity {
+  align-self: end;
+  padding-block-end: 6px;
+}
+
+.oj3[data-appearance="glass"] .oj3-head h2 {
+  font-family: Georgia, "Songti SC", "Noto Serif CJK SC", SimSun, serif;
+  font-size: clamp(30px, 6.4cqi, 52px);
+  font-weight: 500;
+  letter-spacing: -.045em;
+  line-height: 1.09;
+}
+
+.oj3[data-appearance="glass"] :is(.oj3-head, .oj3-nav, .oj3-card) {
+  background-color: var(--oj-bg);
+  border: 1px solid var(--oj-glass-rim);
+  box-shadow: var(--oj-glass-raised);
+}
+
+.oj3[data-appearance="glass"] .oj3-nav {
+  padding: 6px;
+  border-radius: 24px;
+}
+
+.oj3[data-appearance="glass"] .oj3-card {
+  padding: clamp(16px, 3cqi, 24px);
+  border-radius: 22px;
+}
+
+.oj3[data-appearance="glass"] .oj3-card > h3 {
+  font-size: 18px;
+  font-weight: 630;
+}
+
+.oj3[data-appearance="glass"] .oj3-card:has(.oj3-setting-help-button[aria-expanded=true]) {
+  position: relative;
+  z-index: 1;
+}
+
+.oj3[data-appearance="glass"] :is(.oj3-btn, .oj3-tab, .oj3-subtab, .oj3-theme-select) {
+  border-radius: 999px;
+}
+
+.oj3[data-appearance="glass"] :is(.oj3-btn, .oj3-subtab, .oj3-setting-help-button, .oj3-field) {
+  background-color: #ffffff70;
+  border-color: var(--oj-border);
+}
+
+.oj3[data-appearance="glass"] :is(.oj3-tab, .oj3-subtab, .oj3-btn):hover:not(:disabled) {
+  background-color: #ffffffe0;
+}
+
+.oj3[data-appearance="glass"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-primary, .oj3-reply-like[aria-pressed=true], .oj3-activity-filters .oj3-btn[aria-pressed=true]) {
+  color: var(--oj-brand);
+  background-color: #fbf8ff;
+  border-color: #7360a47a;
+  box-shadow: 0 3px 12px #53437926, inset 0 0 0 1px #7360a449;
+  font-weight: 700;
+}
+
+.oj3[data-appearance="glass"] :is(.oj3-note, .oj3-stat, .oj3-gallery-image, .oj3-recent-source, .oj3-badge) {
+  background-color: #ffffff4a;
+}
+
+.oj3[data-appearance="glass"] .oj3-stat {
+  border: 1px solid #ffffff85;
+  border-radius: 14px;
+}
+
+.oj3[data-appearance="glass"] :is(.oj3-setting-help-text, .oj3-gallery-preview) {
+  background-color: var(--oj-bg);
+}
+
+.oj3[data-appearance="glass"] :is(.oj3-success, .oj3-activity-state[data-tone=success], .oj3-learning-card .oj3-learning-status[data-status=active]) {
+  color: #1a614b;
+}
+
+.oj3[data-appearance="glass"] .oj3-activity-state[data-tone=success] { background: #e1f4ec; }
+.oj3[data-appearance="glass"] .oj3-activity-state[data-tone=warning] { color: #70470c; background: #fff0d9; }
+.oj3[data-appearance="glass"] .oj3-error { color: #8e2443; background: #ffedf1; }
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .oj3[data-appearance="glass"] :is(.oj3-head, .oj3-nav, .oj3-card) {
+    background-color: #ffffff6b;
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
+  }
+  .oj3[data-appearance="glass"] .oj3-head { background-color: #ffffff4d; }
+}
+
+@container companion-panel (max-width: 460px) {
+  .oj3[data-appearance="glass"] .oj3-head {
+    min-height: 0;
+    padding: 18px;
+  }
+  .oj3[data-appearance="glass"] .oj3-identity { flex-basis: 100%; padding-block-end: 0; }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .oj3[data-appearance="glass"] :is(.oj3-head, .oj3-nav, .oj3-card) {
+    background-color: var(--oj-bg);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .oj3[data-appearance="glass"], .oj3[data-appearance="glass"] :is(.oj3-head, .oj3-nav, .oj3-card) {
+    color: CanvasText;
+    background: Canvas;
+    border-color: CanvasText;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .oj3[data-appearance="glass"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-primary, .oj3-activity-filters .oj3-btn[aria-pressed=true], .oj3-reply-like[aria-pressed=true]) {
+    color: HighlightText;
+    background: Highlight;
+    outline: 1px solid Highlight;
+    box-shadow: none;
+  }
+}

@@ -1,6 +1,8 @@
 import {createHash,randomUUID} from 'node:crypto'
 import {NativeStore} from './store.mjs'
+import {NATIVE_OUTBOX_STATUS_SQL} from './outbox.mjs'
 import {withRunScope,abortableRun} from './run-scope.mjs'
+import {nativeModuleActivationEnabled,nativeModuleEnabled,nativePlatformDocument} from './channel-modules.mjs'
 const hash=s=>createHash('sha256').update(s).digest('hex')
 const sourceType='native_scheduled_rounds'
 const sid=exec=>exec?.agent?.session?.header?.id??exec?.agent?.session?.id??''
@@ -79,6 +81,7 @@ export class NativeScheduledRounds{
   async _dispatchMonitor(plan,delivery,exec={},origin='model'){
     const live=(await this.schedule().catalog()).find(row=>row.id===plan.schedule_id&&row.sessionId===plan.session_id)
     if(!this._liveMonitor(plan,live))return {status:'schedule_unavailable',new_rounds:0,dispatcher_model_calls:0}
+    if(!nativeModuleActivationEnabled(this.store,'tieba'))return {status:'paused',new_rounds:0,dispatcher_model_calls:0}
     const claim=this._claimMonitor(plan,delivery,origin)
     if(claim.status!=='claimed')return {status:claim.status,new_rounds:0,dispatcher_model_calls:0}
     let result
@@ -108,10 +111,16 @@ export class NativeScheduledRounds{
   }
   _monitorGate(plan){
     if(this.now()>=plan.expires_at)return 'expired'
-    const settings=this.store.getDocument('settings')?.value,activity=this.store.getDocument(this.activity.policy_id??'activity')?.value,cfg=this.platforms.tieba?._settings?.().value??this.store.getDocument('tieba')?.value,state=this.store.getDocument('platform-state-tieba')?.value??{},blocked=this.store.getDocument(this.activity.state_id??'activity:state')?.value.blocks?.some(row=>row.platform==='tieba'&&(row.until===null||row.until===undefined||row.until>this.now()))
-    return settings?.enabled!==true||activity?.enabled!==true||cfg?.enabled!==true||cfg.tieba?.comment_inbox?.enabled!==true||state.verification_required||state.paused_until>this.now()||blocked?'paused':'ready'
+    const activity=this.store.getDocument(this.activity.policy_id??'activity')?.value,cfg=this.platforms.tieba?._settings?.().value??nativePlatformDocument(this.store,'tieba')?.value,state=this.store.getDocument('platform-state-tieba')?.value??{},blocked=this.store.getDocument(this.activity.state_id??'activity:state')?.value.blocks?.some(row=>row.platform==='tieba'&&(row.until===null||row.until===undefined||row.until>this.now()))
+    return !nativeModuleEnabled(this.store,'tieba')||activity?.enabled!==true||cfg?.tieba?.comment_inbox?.enabled!==true||state.verification_required||state.paused_until>this.now()||blocked?'paused':'ready'
   }
-  _monitorStatus(plan){return this.store.db.prepare("SELECT id,kind,status FROM actions WHERE platform='tieba' AND kind IN ('activity.incoming','tieba.reply') AND COALESCE(json_extract(target_json,'$.channel'),'comment')='comment' AND (json_extract(target_json,'$.actor_uid')=? OR json_extract(target_json,'$.reply_uid')=?) ORDER BY updated_at DESC,rowid DESC LIMIT 20").all(plan.target_uid,plan.target_uid).map(row=>({...row,published:row.kind==='tieba.reply'&&row.status==='confirmed'}))}
+  _monitorStatus(plan){
+    return this.store.db.prepare(`SELECT id,kind,(${NATIVE_OUTBOX_STATUS_SQL}) AS status FROM actions
+      WHERE platform='tieba' AND kind IN ('activity.incoming','tieba.reply') AND COALESCE(json_extract(target_json,'$.channel'),'comment')='comment'
+      AND (json_extract(target_json,'$.actor_uid')=? OR json_extract(target_json,'$.reply_uid')=?)
+      ORDER BY updated_at DESC,rowid DESC LIMIT 20`).all(plan.target_uid,plan.target_uid)
+      .map(row=>({...row,published:row.kind==='tieba.reply'&&row.status==='confirmed'}))
+  }
   async _runMonitor(plan,exec){
     const gate=this._monitorGate(plan)
     if(gate==='expired'){await this._expireMonitor(plan);return {status:'expired',new_rounds:0,dispatcher_model_calls:0}}
@@ -159,11 +168,12 @@ export class NativeScheduledRounds{
     const delivery=await this._delivery(plan,exec,authority,probe),key=plan_id+':'+(probe?'probe:':'run:')+hash(delivery.key)
     if(plan.kind==='reply_monitor')return this._dispatchMonitor(plan,delivery,exec)
     if(this.store.db.prepare('SELECT id FROM journal_events WHERE event_key=?').get(key))return {status:'already_dispatched',new_rounds:0}
+    if(!plan.platforms.some(platform=>nativeModuleEnabled(this.store,platform)))return {status:'paused',new_rounds:0,dispatcher_model_calls:0}
     this.store.appendJournalEvent({event_key:key,event_type:'log',platform:'harness',direction:'internal',status:'recorded',visibility:'owner',text:probe?'定时入口验证':plan.kind==='reply_monitor'?'原生临时收件监控检查':'主人定时浏览开始入队',source_at:this.now(),source_type:sourceType,metadata:{subtype:probe?'probe':'dispatch',plan_id,delivery_key:delivery.key,source_message_id:delivery.message_id??'',expires_at:plan.expires_at}})
     const results=[]
     for(const platform of plan.platforms){try{
-      const config=this.store.getDocument(platform)?.value,state=this.store.getDocument('platform-state-'+platform)?.value??{}
-      if(!config?.enabled||state.verification_required||state.paused_until>this.now()){results.push({platform,status:'platform_paused'});continue}
+      const config=nativePlatformDocument(this.store,platform)?.value,state=this.store.getDocument('platform-state-'+platform)?.value??{}
+      if(!nativeModuleEnabled(this.store,platform)||state.verification_required||state.paused_until>this.now()){results.push({platform,status:'platform_paused'});continue}
       const auth=await this.platforms[platform].status({refresh:true});if(!auth.authenticated||auth.verification_required||auth.paused_until>this.now()){results.push({platform,status:'not_ready'});continue}
       if(probe){results.push({platform,status:'ready',authenticated:true});continue}
       if(this.now()>=plan.expires_at){results.push({platform,status:'expired'});continue}

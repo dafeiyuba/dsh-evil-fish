@@ -31,6 +31,7 @@ const canonical=value=>Array.isArray(value)?value.map(canonical):isPlainObject(v
 const encode=value=>stringifyJson(canonical(validateJson(value)))
 // Public inbox work has its own queue. It must not keep pushing back idle opportunities.
 const monitoredIncoming=task=>task.kind==='activity.incoming'&&task.metadata?.trigger==='incoming'&&['tieba','bilibili'].includes(task.platform)
+const isCoreMaintenance=task=>task.kind==='activity.maintenance'&&task.metadata.execution==='model'&&['memory','mood','learning','people'].includes(task.target.maintenance_kind)
 function directedTiebaIncoming(task){
   if(task.platform!=='tieba'||task.kind!=='activity.incoming'||task.metadata.execution!=='model'||task.target.channel!=='comment'||!task.metadata.public_context)return false
   try{
@@ -55,6 +56,7 @@ function project(row,{internal=false}={}){
     request_digest:row.request_digest,body_digest:row.body_digest,source_evidence_id:row.source_evidence_id,created_at:row.created_at,updated_at:row.updated_at,not_before:row.not_before,
     metadata,...(internal?{approval_token:row.approval_token}:{})}
 }
+const awaitingOriginReminder=task=>!!task.metadata.origin_reminder_receipt&&!task.metadata.origin_reminder_started
 function quietDecision(now,config){
   const t=shanghaiTime(now),start=config.qq?.quiet_start_hour??1,end=config.qq?.quiet_end_hour??8
   const quiet=start===end?false:start<end?t.hour>=start&&t.hour<end:t.hour>=start||t.hour<end
@@ -67,7 +69,7 @@ function quietDecision(now,config){
  * public-send implementation exists in this module. */
 export class NativeActivity {
   constructor(options={}){
-    fields(options,['store','budget','money_budget','runner','publication_runner','model_gate','background_model','token_budget_exempt','now','activity_document_id','state_document_id','dsh_model'])
+    fields(options,['store','budget','money_budget','runner','publication_runner','model_gate','background_model','token_budget_exempt','channel_available','now','activity_document_id','state_document_id','dsh_model'])
     if(!(options.store instanceof NativeStore))throw new Error('NativeActivity必须显式使用NativeStore')
     if(options.now!==undefined&&typeof options.now!=='function'||options.runner!==undefined&&typeof options.runner!=='function'||options.publication_runner!==undefined&&typeof options.publication_runner!=='function'||options.model_gate!==undefined&&typeof options.model_gate!=='function'||options.background_model!==undefined&&typeof options.background_model!=='function')throw new Error('活动时钟、准入检查或runner必须为函数')
     this.store=options.store;this.now=options.now??this.store.now;this.policy_id=text(options.activity_document_id??'activity','activity_document_id',160,true)
@@ -76,7 +78,9 @@ export class NativeActivity {
     if(!(this.budget instanceof NativeBudget)||this.budget.store!==this.store||this.budget.policyId!==this.policy_id)throw new Error('NativeActivity预算必须使用同一个NativeStore和活动策略')
     if(options.dsh_model!==undefined&&typeof options.dsh_model!=='function')throw new Error('DSH 模型选择必须由宿主提供')
     if(options.token_budget_exempt!==undefined&&typeof options.token_budget_exempt!=='function')throw new Error('Token 预算例外必须由可信宿主提供')
+    if(options.channel_available!==undefined&&typeof options.channel_available!=='function')throw new Error('平台模块状态必须由可信宿主提供')
     this.token_budget_exempt=options.token_budget_exempt
+    this.channel_available=options.channel_available??(()=>true)
     this.runner=options.runner;this.publication_runner=options.publication_runner;this.model_gate=options.model_gate;this.background_model=options.background_model;this.money=options.money_budget;this.dsh_model=options.dsh_model;if(this.money&&this.money.store!==this.store)throw new Error('费用预算必须同库')
   }
   moneyBudgetEnabled(){return this.money?.enabled()===true&&(!this.dsh_model||isMoneyBudgetProvider(this.dsh_model()?.provider))}
@@ -90,6 +94,21 @@ export class NativeActivity {
   _save(state){const doc=this.store.putDocument({id:this.state_id,type:'activity_state',expected_revision:state.revision,value:state.value});state.revision=doc.revision}
   _get(id,internal=false){text(id,'activity id',160,true);return project(this.store.db.prepare(SELECT+' WHERE id=? AND '+PREFIX).get(id),{internal})}
   get(id){return this._get(id)}
+  resumeOriginReminder({id,batch_id,request_digest,platform,kind,receipt_id}){
+    return this.store.transaction(()=>{
+      const row=this._get(id,true)
+      if(row?.request_digest!==request_digest||row.platform!==platform||row.kind!==kind)return 'inactive'
+      if(row.metadata.origin_reminder_receipt===receipt_id)return 'requeued'
+      if(row.metadata.batch_id!==batch_id||row.metadata.execution!=='model')return 'inactive'
+      if(['leased','running'].includes(row.status))return 'waiting'
+      if(row.status!=='completed'||row.metadata.dispatch_started!==true||row.metadata.model_started!==true)return 'inactive'
+      const now=this._now(),metadata={...row.metadata,completed_at:null,last_error:'',origin_reminder_receipt:receipt_id,origin_reminder_started:false}
+      this.store.db.prepare("UPDATE actions SET status='queued',updated_at=?,not_before=?,metadata_json=? WHERE id=? AND status='completed'")
+        .run(now,now,encode(metadata),row.id)
+      this._event({...row,status:'queued',metadata},'origin_reminder_requeued')
+      return 'requeued'
+    })
+  }
   _list(statuses,platform){const conditions=[PREFIX],args=[];if(statuses){conditions.push('status IN ('+statuses.map(()=>'?').join(',')+')');args.push(...statuses)}if(platform!==undefined){conditions.push('platform=?');args.push(platform)}return this.store.db.prepare(SELECT+' WHERE '+conditions.join(' AND ')+' ORDER BY created_at,id').all(...args).map(row=>project(row,{internal:true}))}
   _block(state,platform){const now=this._now();return state.value.blocks.find(row=>row.platform===platform&&(row.until===null||row.until===undefined||row.until>now))}
   _event(task,name,extra={}){
@@ -162,9 +181,22 @@ export class NativeActivity {
     })
   }
   enqueue(input){this.store._write();if(input?.execution!==undefined||input?.initial_status!==undefined)throw new Error('通用enqueue不接受执行器或审批状态覆盖');return this.store.transaction(()=>this._enqueue(input))}
+  freezeWorkflowAdmission(batch,select){
+    if(typeof select!=='function')throw new Error('工作流接管须由可信宿主选择')
+    return this.store.transaction(()=>({...batch,tasks:batch.tasks.map(item=>{
+      const task=this._get(item.id,true)
+      if(!task||task.status!=='leased'||task.metadata.execution!=='model'||task.metadata.batch_id!==batch.id)
+        throw new Error('工作流接管只能绑定本轮已领取的原生活动')
+      if(Object.hasOwn(task.metadata,'workflow_admission'))return this._get(task.id)
+      const scope=select(task),metadata={...task.metadata,workflow_admission:scope??null}
+      this.store.db.prepare("UPDATE actions SET metadata_json=? WHERE id=? AND status='leased'").run(encode(metadata),task.id)
+      return this._get(task.id)
+    })}))
+  }
   runOneRound(platform,options={}){
     fields(options,['trigger','read_per_round','reply_per_round','idempotency_key','bar']);const trigger=options.trigger??'manual'
     choice(platform,['tieba','bilibili'],'探索平台');choice(trigger,['manual','autonomous'],'trigger')
+    if(!this.channel_available(platform))throw new Error('请先在模块管理启用该平台')
     const limits={};for(const key of ['read_per_round','reply_per_round'])if(options[key]!==undefined)limits[key]=integer(options[key],key,key==='read_per_round'?1:0,30)
     if(Object.keys(limits).length&&trigger!=='manual')throw new Error('单轮覆盖仅限主人手动发起')
     if(options.bar!==undefined&&(platform!=='tieba'||trigger!=='manual'))throw new Error('指定贴吧仅限主人手动发起')
@@ -182,7 +214,7 @@ export class NativeActivity {
     })
   }
   _publication(task){
-    const linked=project(this.store.db.prepare(SELECT+' WHERE id=?').get(task.target.action_id),{internal:true})
+    const linked=new NativeOutbox({store:this.store,now:this.now}).get(task.target.action_id,{internal:true})
     if(!linked||linked.platform!==task.platform||!linked.kind.startsWith(linked.platform+'.')||linked.request_digest!==task.target.request_digest||linked.body_digest!==task.body_digest)throw new Error('发表载体与原稿目标或正文不一致')
     return linked
   }
@@ -212,6 +244,107 @@ export class NativeActivity {
       return {task:this._get(id),network_replayed:false}
     })
   }
+  recoverParkedWorkflowPublications(verify){
+    this.store._write()
+    if(typeof verify!=='function')throw new Error('受控发件恢复须由渠道工作流核验')
+    return this.store.transaction(()=>{
+      const candidates=this.store.db.prepare(`SELECT carrier.id FROM actions carrier
+        JOIN actions source ON source.id=json_extract(carrier.target_json,'$.action_id')
+        WHERE carrier.kind='activity.incoming' AND carrier.status='draft'
+        AND json_extract(carrier.metadata_json,'$.execution')='publication'
+        AND json_extract(carrier.metadata_json,'$.last_error')='原稿需要明确授权'
+        AND source.status='blocked' AND json_extract(source.metadata_json,'$.workflow_channel_action')=1
+        AND json_extract(source.metadata_json,'$.workflow_pending')='queued'
+        AND EXISTS (SELECT 1 FROM journal_events j WHERE j.source_type='native_activity'
+          AND j.event_key GLOB 'activity:'||carrier.id||':publication_activated:*')
+        ORDER BY carrier.created_at,carrier.id LIMIT 100`).all()
+      let restored=0
+      for(const {id} of candidates){
+        const task=this._get(id,true)
+        if(task.metadata.dispatch_started||task.metadata.model_started||task.metadata.lease_token)continue
+        let linked
+        try{
+          linked=this._publication(task)
+          if(linked.status!=='queued'||!linked.approval_token||linked.metadata.network_started!==false)continue
+          const verified=verify(linked)
+          if(!Array.isArray(verified)||!verified.length)continue
+        }catch{continue}
+        const now=this._now(),metadata={...task.metadata,completed_at:null,last_error:'',not_started:true}
+        const changed=this.store.db.prepare("UPDATE actions SET status='queued',updated_at=?,not_before=?,metadata_json=? WHERE id=? AND status='draft' AND request_digest=?")
+          .run(now,Math.max(task.not_before,linked.not_before),encode(metadata),id,task.request_digest)
+        if(changed.changes){this._event(this._get(id),'workflow_publication_restored');restored++}
+      }
+      return restored
+    })
+  }
+  recoverOrphanedWorkflowPublications({holder_id,verify}={}){
+    this.store._write()
+    if(typeof verify!=='function'||typeof holder_id!=='string'||!holder_id)throw new Error('恢复受控发表需要当前渠道租约和原决定核验')
+    return this.store.transaction(()=>{
+      const now=this._now(),lease=this.store.getDocument('runtime-lease:channels'),recovered=[]
+      if(lease?.type!=='runtime_lease'||lease.value.pid!==process.pid||lease.value.holder_id!==holder_id||lease.value.lease_until<=now)return {recovered}
+      // Older executors may move the carrier to unknown when the untouched outbox lease expires.
+      // The write-start journal and exact outbox lease still prove the original request boundary.
+      const candidates=this.store.db.prepare(`SELECT carrier.id FROM actions carrier
+        JOIN actions source ON source.id=json_extract(carrier.target_json,'$.action_id')
+        WHERE carrier.kind='activity.incoming' AND carrier.status IN ('leased','unknown')
+        AND carrier.${PREFIX}
+        AND json_extract(carrier.metadata_json,'$.execution')='publication'
+        AND source.status='leased' AND json_extract(source.metadata_json,'$.workflow_channel_action')=1
+        AND json_extract(source.metadata_json,'$.network_started')=0
+        AND json_extract(source.metadata_json,'$.lease_until') BETWEEN 1 AND ?
+        AND (carrier.status='unknown' OR json_extract(carrier.metadata_json,'$.lease_until') BETWEEN 1 AND ?)`).all(now,now)
+      const lastEvent=this.store.db.prepare(`SELECT event_key,status,metadata_json,source_type,platform FROM journal_events
+        WHERE event_key>=? AND event_key<? ORDER BY rowid DESC LIMIT 1`)
+      const networkAttempt=this.store.db.prepare('SELECT 1 FROM journal_events WHERE event_key>=? AND event_key<? LIMIT 1')
+      const deaths=new Map(),outbox=new NativeOutbox({store:this.store,now:this.now})
+      for(const {id} of candidates){
+        const task=this._get(id,true),metadata=task.metadata
+        const pid=metadata.lease_owner_pid,previousHolder=metadata.lease_owner_holder_id
+        if(!Number.isSafeInteger(pid)||pid<1||pid===process.pid||typeof previousHolder!=='string'||!previousHolder||previousHolder===holder_id)continue
+        if(metadata.dispatch_started!==false||metadata.model_started!==false||metadata.reservation_id||metadata.estimated_tokens!==0||!metadata.batch_id)continue
+        if(task.status==='leased'?!metadata.lease_token:metadata.lease_token!==''||metadata.lease_until!==0)continue
+        let linked
+        try{linked=this._publication(task)}catch{continue}
+        const draft=linked.metadata,token=draft.lease_token
+        if(linked.status!=='leased'||draft.workflow_channel_action!==true||draft.network_started!==false||!linked.approval_token||!token||
+          draft.lease_owner_pid!==pid||draft.lease_owner_holder_id!==previousHolder||linked.submitted_at!==null||linked.confirmed_at!==null||
+          !isPlainObject(linked.receipt)||Object.keys(linked.receipt).length)continue
+        const draftRequest=hash(encode({platform:linked.platform,kind:linked.kind,target:linked.target,body:linked.body}))
+        const carrierRequest=hash(encode({platform:task.platform,kind:task.kind,target:task.target,body:task.body,source_evidence_id:task.source_evidence_id,execution:metadata.execution}))
+        if(linked.request_digest!==draftRequest||linked.body_digest!==hash(Buffer.from(linked.body,'utf8'))||
+          task.request_digest!==carrierRequest||task.body!==linked.body)continue
+        const carrierKey='activity:'+task.id
+        const carrierEvent=lastEvent.get(carrierKey+':',carrierKey+';')
+        const carrierEvidence=carrierEvent?JSON.parse(carrierEvent.metadata_json):null
+        const expectedEvent=task.status==='leased'?'leased':'lease_expired'
+        if(carrierEvent?.source_type!=='native_activity'||carrierEvent.platform!==task.platform||
+          carrierEvent.status!==(task.status==='leased'?'pending':'unknown')||carrierEvidence?.event_name!=='activity.'+expectedEvent||
+          carrierEvidence.task_id!==task.id||carrierEvidence.batch_id!==metadata.batch_id)continue
+        const draftEvent=lastEvent.get(linked.id+':',linked.id+';')
+        if(draftEvent?.source_type!=='native_action_service'||draftEvent.platform!==linked.platform||
+          draftEvent.event_key!==linked.id+':leased:'+token||draftEvent.status!=='pending'||
+          networkAttempt.get(linked.id+':network_started:',linked.id+':network_started;'))continue
+        if(!deaths.has(pid)){
+          let dead=false
+          try{process.kill(pid,0)}catch(error){dead=error.code==='ESRCH'}
+          deaths.set(pid,dead)
+        }
+        if(!deaths.get(pid))continue
+        try{const bindings=verify(linked);if(!Array.isArray(bindings)||!bindings.length)continue}catch{continue}
+        const reason='原执行进程已退出且网络未开始，按原授权恢复待发稿'
+        outbox.finish(linked.id,{lease_token:token,outcome:'not_started',detail:reason})
+        const next={...metadata,lease_token:'',lease_until:0,completed_at:null,not_started:true,last_error:reason}
+        const notBefore=Math.max(now,task.not_before,linked.not_before)
+        const changed=this.store.db.prepare('UPDATE actions SET status=?,not_before=?,updated_at=?,metadata_json=? WHERE id=? AND status=? AND request_digest=?')
+          .run('queued',notBefore,now,encode(next),task.id,task.status,task.request_digest)
+        if(changed.changes!==1)throw new Error('恢复期间发表载体发生变化')
+        this._event({...task,status:'queued',metadata:next},'orphaned_workflow_publication_restored',{action_id:linked.id,network_replayed:false})
+        recovered.push({carrier_id:task.id,action_id:linked.id})
+      }
+      return {recovered}
+    })
+  }
   noteActivity({source_at=this._now()}={}){this.store._write();time(source_at,'source_at');return this.store.transaction(()=>{const state=this._state();state.value.idle.last_activity_at=Math.max(state.value.idle.last_activity_at,source_at);this._save(state);return {last_activity_at:state.value.idle.last_activity_at}})}
   blockPlatform(platform,{reason='需要平台验证',until=null}={}){
     this.store._write();choice(platform,PLATFORMS,'platform');text(reason,'reason',2000);if(until!==null)time(until,'until')
@@ -234,14 +367,15 @@ export class NativeActivity {
   _gate(task,state,p,{include_batch=true,model_gate_cache}={}){
     const now=this._now(),phase=valleyDecision(now,p)
     if(p.enabled!==true)return {reason:'disabled',next_eligible_at:null}
-    const block=this._block(state,task.platform)
+    const maintenance=isCoreMaintenance(task)
+    if(!maintenance&&!this.channel_available(task.platform))return {reason:'module_paused',next_eligible_at:null}
+    const block=maintenance?null:this._block(state,task.platform)
     if(block)return {reason:'platform_blocked',next_eligible_at:block.until??null,detail:block.reason}
-    const platformState=this.store.getDocument('platform-state-'+task.platform)?.value
+    const platformState=maintenance?null:this.store.getDocument('platform-state-'+task.platform)?.value
     if(platformState?.verification_required||platformState?.paused_until>now)return{reason:'platform_blocked',next_eligible_at:platformState.verification_required?null:platformState.paused_until,detail:platformState.verification_reason??'平台要求核验或退避'}
     if(this._barReplyIgnored(task))return {reason:'owner_bar_ignored',next_eligible_at:null}
     if(this._threadReplySkipped(task))return {reason:'owner_thread_skipped',next_eligible_at:null}
     if(task.metadata.execution==='model'){const gate=this.model_gate?.(task,model_gate_cache);if(gate)return gate}
-    const maintenance=task.kind==='activity.maintenance'&&task.metadata.execution==='model'&&['memory','mood','learning','people'].includes(task.target.maintenance_kind)
     if(task.platform==='qq'&&!task.metadata.human&&!maintenance){const quiet=quietDecision(now,p);if(quiet.quiet)return {reason:'qq_quiet',next_eligible_at:quiet.next_at}}
     if(task.not_before>now)return {reason:'not_before',next_eligible_at:task.not_before}
     if(task.metadata.execution!=='publication'){
@@ -306,7 +440,7 @@ export class NativeActivity {
     const now=this._now(),cfg=p.idle??{},phase=valleyDecision(now,p)
     if(p.enabled!==true||cfg.enabled!==true||this.moneyBudgetEnabled()&&this.money.status().remaining_nano<=0||!phase.valley)return
     const wait=cfg.min_idle_ms??2700000,idle=state.value.idle,globalIdle=now-idle.last_activity_at>=wait
-    const platformChoices=cfg.explore_platforms??['bilibili','tieba'],tiebaExploration=platformChoices.includes('tieba')
+    const platformChoices=(cfg.explore_platforms??['bilibili','tieba']).filter(platform=>this.channel_available(platform)),tiebaExploration=platformChoices.includes('tieba')
     if(!globalIdle&&(!tiebaExploration||now<idle.next_explore_at))return
     if(tiebaExploration&&idle.tieba_last_activity_at===undefined){
       const row=this.store.db.prepare(`SELECT MAX(created_at) at FROM actions WHERE platform='tieba' AND kind IN ('activity.incoming','activity.explore')
@@ -332,7 +466,7 @@ export class NativeActivity {
         (task.kind!=='activity.incoming'||ACTIVE.includes(task.status)||['ready','batching'].includes(this._gate(task,state,p,gateOptions).reason)))
     })
     if(platforms.length&&now>=state.value.idle.next_explore_at)choices.push({kind:'explore',at:state.value.idle.next_explore_at})
-    const chats=qqProactiveTargets(p)
+    const chats=this.channel_available('qq')?qqProactiveTargets(p):[]
     if(globalIdle&&!foregroundReady&&chats.length&&!pending.some(task=>task.platform==='qq')&&!this._block(state,'qq')&&!quietDecision(now,p).quiet&&now>=state.value.idle.next_chat_at)choices.push({kind:'chat',at:state.value.idle.next_chat_at})
     const next=choices.sort((a,b)=>a.at-b.at)[0]
     if(next?.kind==='explore'){
@@ -361,7 +495,7 @@ export class NativeActivity {
   /** Startup recovery is limited to the last persisted channel process. An
    * absent PID, live/reused PID or denied liveness probe is never death proof.
    * Old untagged leases keep the conservative normal expiry path. */
-  recoverDeadPublicationLeases(){
+  recoverDeadChannelLeases(){
     this.store._write()
     return this.store.transaction(()=>{
       const saved=this.store.getDocument('runtime-lease:channels'),owner=saved?.value,recovered=[]
@@ -381,30 +515,54 @@ export class NativeActivity {
         this._event({...task,status:'queued',metadata},'dead_publication_owner_released',{owner_pid:owner.pid,owner_holder_id:owner.holder_id,action_id:linked.id,network_replayed:false})
         recovered.push({carrier_id:task.id,action_id:linked.id})
       }
-      return {checked:true,recovered,owner_pid:owner.pid,network_replayed:false,model_calls:0}
+      const recovered_models=this._recoverExpired(owner)
+      return {checked:true,recovered,recovered_models,owner_pid:owner.pid,network_replayed:false,model_calls:0}
     })
   }
-  _recoverExpired(){
-    const now=this._now(),expired=this._list(ACTIVE).filter(task=>(task.metadata.lease_until??0)<=now)
+  _recoverExpired(deadOwner){
+    const now=this._now(),active=this._list(ACTIVE)
     const batches=new Set(),reservations=new Map()
-    for(const task of expired){
+    const reserved=id=>{
+      if(!reservations.has(id)){
+        const row=this.store.db.prepare("SELECT status,target_json,metadata_json FROM actions WHERE id=? AND kind='model.reservation'").get(id)
+        reservations.set(id,row?{status:row.status,target:JSON.parse(row.target_json),metadata:JSON.parse(row.metadata_json)}:null)
+      }
+      return reservations.get(id)
+    }
+    const ownedUnstarted=task=>task.status==='leased'&&task.metadata.execution==='model'&&
+      task.metadata.lease_owner_pid===deadOwner.pid&&task.metadata.lease_owner_holder_id===deadOwner.holder_id&&
+      task.metadata.model_started===false&&task.metadata.dispatch_started===false&&!!task.metadata.lease_token
+    let recovered=0
+    for(const task of active){
+      const timedOut=(task.metadata.lease_until??0)<=now
+      let deadModel=false
+      if(deadOwner&&ownedUnstarted(task)&&task.metadata.reservation_id&&task.metadata.batch_id){
+        const ledger=reserved(task.metadata.reservation_id)
+        deadModel=ledger?.status==='reserved'&&ledger.target.caller_id===task.metadata.batch_id&&
+          ledger.metadata.platform===task.platform&&ledger.metadata.kind===task.kind&&
+          ledger.metadata.reservation_open===true&&ledger.metadata.started===false&&ledger.metadata.actual_known===false&&
+          active.every(other=>other.metadata.reservation_id!==task.metadata.reservation_id||
+            ownedUnstarted(other)&&other.metadata.batch_id===task.metadata.batch_id)
+      }
+      if(deadOwner?!deadModel:!timedOut)continue
+      recovered++
       const metadata={...task.metadata};let started=metadata.dispatch_started===true||metadata.model_started===true
       if(metadata.execution==='publication'){
         try{const linked=this._publication(task);if(linked.status==='confirmed'||isCompletedShareIntent(this.store,linked)){this._finishInvalid(task,'原稿已确认，无需重复发表','completed');continue}if(['leased','submitting','unknown'].includes(linked.status))started=true}catch{started=true}
       }
       if(metadata.reservation_id){
-        if(!reservations.has(metadata.reservation_id)){const raw=this.store.db.prepare("SELECT metadata_json FROM actions WHERE id=? AND kind='model.reservation'").get(metadata.reservation_id);reservations.set(metadata.reservation_id,raw?JSON.parse(raw.metadata_json):null)}
-        const reservation=reservations.get(metadata.reservation_id)
+        const reservation=reserved(metadata.reservation_id)?.metadata
         started=started||reservation?.started===true||reservation?.actual_known===true
         if(reservation?.reservation_open&&!batches.has(metadata.reservation_id))this.budget.finish(metadata.reservation_id,{outcome:started?'unknown':'not_started'})
         batches.add(metadata.reservation_id)
       }
-      metadata.lease_token='';metadata.lease_until=0;metadata.last_error=started?'租约过期，已开始的结果未知，不重放':'租约过期但未开始，释放预留后等待统一执行';metadata.not_started=!started
+      metadata.lease_token='';metadata.lease_until=0;metadata.last_error=deadModel?'原渠道进程已退出，模型尚未调用，任务恢复排队':started?'租约过期，已开始的结果未知，不重放':'租约过期但未开始，释放预留后等待统一执行';metadata.not_started=!started
       const status=started?'unknown':'queued'
-      this.store.db.prepare('UPDATE actions SET status=?,metadata_json=?,updated_at=?,not_before=? WHERE id=?').run(status,encode(metadata),now,now,task.id)
-      this._event({...task,status,metadata},'lease_expired')
+      const notBefore=deadModel?Math.max(now,task.not_before):now
+      this.store.db.prepare('UPDATE actions SET status=?,metadata_json=?,updated_at=?,not_before=? WHERE id=?').run(status,encode(metadata),now,notBefore,task.id)
+      this._event({...task,status,metadata},deadModel?'dead_model_owner_released':'lease_expired')
     }
-    return expired.length
+    return recovered
   }
   _claim({idle=true,platform,execution}={}){
     return this.store.transaction(()=>{
@@ -414,13 +572,22 @@ export class NativeActivity {
       if(idle)this._idle(state,p)
       const active=this._list(ACTIVE),models=active.filter(task=>task.metadata.execution==='model')
       const candidates=this._list(['queued'],platform).filter(task=>execution===undefined||task.metadata.execution===execution),queued=[]
+      const gateOptions={model_gate_cache:new Map()},waiting=[]
       for(const task of candidates){
-        if(this._barReplyIgnored(task))this._finishInvalid(task,'主人已永久忽略此吧来信，已跳过回复','cancelled')
+        if(!isCoreMaintenance(task)&&!this.channel_available(task.platform))queued.push(task)
+        else if(this._barReplyIgnored(task))this._finishInvalid(task,'主人已永久忽略此吧来信，已跳过回复','cancelled')
         else if(this._threadReplySkipped(task))this._finishInvalid(task,'主人暂停此帖，截止前来信跳过且不补回','cancelled')
+        else if(awaitingOriginReminder(task)&&this.model_gate?.(task,gateOptions.model_gate_cache)?.reason==='origin_reminder_inactive')
+          this._finishInvalid(task,'原任务延期的账号、权限、版本或有效时间已变化','cancelled')
         else queued.push(task)
       }
-      const gateOptions={model_gate_cache:new Map()}
-      const ready=queued.filter(task=>this._gate(task,state,p,gateOptions).reason==='ready')
+      const ready=queued.filter(task=>{
+        const gate=this._gate(task,state,p,gateOptions)
+        if(gate.cancel===true){this._finishInvalid(task,gate.detail,'cancelled');return false}
+        if(gate.reason==='ready')return true
+        waiting.push(gate)
+        return false
+      })
       const dueExploration=new Set()
       for(const task of ready.filter(task=>task.kind==='activity.explore'&&task.metadata.trigger==='autonomous')){
         const previous=this.store.db.prepare("SELECT kind,metadata_json,platform FROM actions WHERE platform=? AND json_extract(metadata_json,'$.record_type')='activity_task' AND json_extract(metadata_json,'$.execution')='model' AND json_extract(metadata_json,'$.model_started')=1 AND json_extract(metadata_json,'$.completed_at')>=? ORDER BY json_extract(metadata_json,'$.completed_at') DESC,rowid DESC LIMIT 1").get(task.platform,task.created_at)
@@ -460,7 +627,7 @@ export class NativeActivity {
         }
         const domain=this._batchDomain(first)
         const modelSelection=encode(first.metadata.model_selection??null)
-        const group=publication?[first]:ready.filter(task=>task.metadata.execution==='model'&&task.platform===first.platform&&task.kind===first.kind&&task.metadata.trigger===first.metadata.trigger&&task.metadata.human===first.metadata.human&&task.metadata.heavy===first.metadata.heavy
+        const group=publication||awaitingOriginReminder(first)?[first]:ready.filter(task=>!awaitingOriginReminder(task)&&task.metadata.execution==='model'&&task.platform===first.platform&&task.kind===first.kind&&task.metadata.trigger===first.metadata.trigger&&task.metadata.human===first.metadata.human&&task.metadata.heavy===first.metadata.heavy
           &&first.kind==='activity.incoming'&&encode(task.metadata.model_selection??null)===modelSelection&&this._batchDomain(task)===domain).slice(0,p.batching?.max_batch??5)
         if(!group.length)group.push(first)
         const tasks=[];let estimated_tokens=0
@@ -487,8 +654,7 @@ export class NativeActivity {
           model:{max_steps:p.budget?.max_steps??8}},lease_token}
       }
       if(denied)return {reason:denied.reason,next_eligible_at:denied.not_before??(denied.reason==='budget'?shanghaiTime(this._now()).midnight+86400000:null)}
-      const gates=queued.map(task=>this._gate(task,state,p,gateOptions)).filter(row=>row.reason!=='ready')
-      return {reason:gates[0]?.reason??'empty',next_eligible_at:gates.map(row=>row.next_eligible_at).filter(Number.isSafeInteger).sort((a,b)=>a-b)[0]??null}
+      return {reason:waiting[0]?.reason??'empty',next_eligible_at:waiting.map(row=>row.next_eligible_at).filter(Number.isSafeInteger).sort((a,b)=>a-b)[0]??null}
     })
   }
   _batchDomain(task){
@@ -522,7 +688,8 @@ export class NativeActivity {
       const gate=this._gate(tasks[0],state,p,{include_batch:false})
       if(gate.reason!=='ready')throw new Error('模型或发表尚未实际开始，当前活动门禁为'+gate.reason)
       if(batch.execution==='model')this.budget.markStarted(batch.reservation_id)
-      for(const task of tasks){const metadata={...task.metadata,dispatch_started:true,model_started:batch.execution==='model'};this.store.db.prepare("UPDATE actions SET status='running',updated_at=?,metadata_json=? WHERE id=?").run(this._now(),encode(metadata),task.id);this._event({...task,status:'running',metadata},'started')}
+      for(const task of tasks){const metadata={...task.metadata,dispatch_started:true,model_started:batch.execution==='model',
+        ...(awaitingOriginReminder(task)?{origin_reminder_started:true}:{})};this.store.db.prepare("UPDATE actions SET status='running',updated_at=?,metadata_json=? WHERE id=?").run(this._now(),encode(metadata),task.id);this._event({...task,status:'running',metadata},'started')}
       return {started:true,duplicate:false}
     })
   }
@@ -540,6 +707,10 @@ export class NativeActivity {
   _finish(batch,lease_token,result={}){
     return this.store.transaction(()=>{
       const tasks=this._batchRows(batch,lease_token),started=tasks.some(task=>task.metadata.dispatch_started),model_started=tasks.some(task=>task.metadata.model_started)
+      const unresolvedIds=result.unresolved_task_ids??[]
+      if(!Array.isArray(unresolvedIds)||unresolvedIds.length&&(result.status!=='completed'||!model_started||batch.execution!=='model'||!['tieba','bilibili'].includes(batch.platform)||batch.kind!=='activity.incoming'||
+        unresolvedIds.some(id=>!tasks.some(task=>task.id===id&&task.metadata.workflow_admission?.channel===batch.platform))))throw new Error('原来信结案信息与本轮接管任务不一致')
+      const unresolved=new Set(unresolvedIds),unresolvedReason='原来信没有已核验的待发稿或结案决定，保留原任务，不自动重放'
       let status,reason=text(result.reason??'','runner reason',2000),retry_at=result.not_before===undefined?this._now()+(result.status==='not_started'?Math.max(1000,this._policy().batching?.batch_ms??30000):0):time(result.not_before,'not_before')
       if(result.total_tokens!==undefined&&(model_started||batch.execution==='publication'))this._recordUsage(batch,result.total_tokens)
       else if(result.total_tokens!==undefined&&result.total_tokens!==0)throw new Error('runner未标记模型开始却返回正用量，需按原预留核对')
@@ -554,7 +725,14 @@ export class NativeActivity {
       if(!started&&status==='unknown'&&!reason)reason='runner未确认实际开始或完成，保留未知状态，不自动重放'
       // A bad coordinate or rejected single action must not freeze the whole
       // platform. The common gate reads the provider's actual risk state.
-      for(const original of tasks){const task=this._get(original.id,true),metadata={...task.metadata,last_error:reason,lease_token:'',lease_until:0,not_started:!started,...(result.required_cost_nano?{required_cost_nano:result.required_cost_nano}:{}),completed_at:status==='queued'?null:this._now()};this.store.db.prepare('UPDATE actions SET status=?,updated_at=?,not_before=?,metadata_json=? WHERE id=?').run(status,this._now(),retry_at,encode(metadata),task.id);this._event({...task,status,metadata},'finished')}
+      for(const original of tasks){
+        const task=this._get(original.id,true),incomplete=unresolved.has(task.id),taskStatus=incomplete?'unknown':status
+        const metadata={...task.metadata,last_error:incomplete?unresolvedReason:reason,lease_token:'',lease_until:0,not_started:!started,
+          ...(incomplete?{workflow_outcome:'incoming_unresolved'}:{}),...(result.required_cost_nano?{required_cost_nano:result.required_cost_nano}:{}),completed_at:taskStatus==='queued'?null:this._now()}
+        this.store.db.prepare('UPDATE actions SET status=?,updated_at=?,not_before=?,metadata_json=? WHERE id=?').run(taskStatus,this._now(),retry_at,encode(metadata),task.id)
+        this._event({...task,status:taskStatus,metadata},'finished')
+      }
+      if(unresolved.size)return {status:'unknown',reason:unresolvedReason,task_ids:tasks.map(task=>task.id)}
       return {status,reason,task_ids:tasks.map(task=>task.id)}
     })
   }

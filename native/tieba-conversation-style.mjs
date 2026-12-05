@@ -1,6 +1,7 @@
 /** Read-only cadence hints from actual outgoing replies; never posts or edits. */
 import {createHash} from 'node:crypto'
 import {NativeStore} from './store.mjs'
+import {NATIVE_OUTBOX_STATUS_SQL} from './outbox.mjs'
 import {maskSpeechText} from './speech-core.mjs'
 import {accountSourceUid} from './source-context.mjs'
 
@@ -58,7 +59,8 @@ export function tiebaConversationSevenState({store,actor_uid,now=Date.now()}={})
   if(receipt.source!=='server_receipt'||receipt.accepted!==true||receipt.rejected===true||!uid(receipt.server_id)||hash(body)!==row.body_digest||recipient(store,row,now)!==actor)continue
   const words=sevenWordUsage(body);if(!words.length)continue;recent.push({id:row.id,words});if(recent.length===6)break
  }
- const pending=store.db.prepare("SELECT *,CAST(body AS BLOB) body_bytes FROM actions WHERE platform='tieba' AND kind='tieba.reply' AND status IN ('queued','leased','submitting','submitted','unknown') AND created_at>=? ORDER BY created_at DESC,id DESC LIMIT 48").all(since),reserved=new Set(),uncertain=new Set(),future=[]
+ const pending=store.db.prepare(`SELECT *,CAST(body AS BLOB) body_bytes FROM actions WHERE platform='tieba' AND kind='tieba.reply'
+  AND (${NATIVE_OUTBOX_STATUS_SQL}) IN ('queued','leased','submitting','submitted','unknown') AND created_at>=? ORDER BY created_at DESC,id DESC LIMIT 48`).all(since),reserved=new Set(),uncertain=new Set(),future=[]
  for(const row of pending){const body=Buffer.from(row.body_bytes).toString('utf8');if(hash(body)!==row.body_digest||recipient(store,row,now)!==actor)continue;const words=sevenWordUsage(body);for(const word of words){reserved.add(word);if(row.status==='unknown')uncertain.add(word)}if(row.status!=='unknown')future.push({id:row.id,words})}
  const counts=Object.fromEntries(SEVEN_WORDS.map(word=>[word,recent.filter(row=>row.words.includes(word)).length])),used=SEVEN_WORDS.filter(word=>counts[word]>0),planned=SEVEN_WORDS.filter(word=>reserved.has(word)),projected=[...recent].reverse().concat([...future].reverse()).slice(-6),projectedWords=new Set(projected.flatMap(row=>row.words));let candidates=SEVEN_WORDS.filter(word=>!projectedWords.has(word)&&!uncertain.has(word))
  if(!candidates.length){const free=SEVEN_WORDS.filter(word=>!uncertain.has(word)),pool=free.length?free:SEVEN_WORDS,fewest=Math.min(...pool.map(word=>projected.filter(row=>row.words.includes(word)).length));candidates=pool.filter(word=>projected.filter(row=>row.words.includes(word)).length===fewest)}

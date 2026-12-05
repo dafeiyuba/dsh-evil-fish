@@ -6,6 +6,7 @@ import {canonicalBar} from './tieba-atmosphere.mjs'
 
 const ttl=5*60000
 const hash=value=>createHash('sha256').update(value).digest('hex')
+const forumKey=account=>'tieba-moderation-forums:'+hash(account)
 const ruleKey=(account,bar)=>'tieba-moderation-rules:'+hash(`${account}:${canonicalBar(bar)}`)
 const uid=value=>typeof value==='string'&&/^[1-9]\d{0,29}$/.test(value)
 const staff=new Set(['bar_owner','moderator_title_unverified','assistant_moderator'])
@@ -33,20 +34,27 @@ export class NativeTiebaModeration {
       ORDER BY (json_extract(value_json,'$.status')='prepared') DESC,updated_at DESC,id`).all(account,account):[]
     return {available:operations.length>0,mode:this.mode(),...this.managedForums(),operations,actions:actions.map(row=>({id:row.id,revision:row.revision,...JSON.parse(row.value_json)}))}
   }
+  _savedForums(account){
+    const doc=this.store.getDocument(forumKey(account))
+    return doc?.type==='tieba_moderation_forums'&&doc.value.account_uid===account?doc:null
+  }
   managedForums(){
     const account=tiebaBlacklistAccount(this.store),ref=tiebaBlacklistSettings(this.store)?.credential_ref,scan=this.discovery
-    if(!account)return {forums:[],discovery_status:'login_required'}
-    if(scan?.account!==account||scan.ref!==ref)return {forums:[],discovery_status:'idle'}
-    const forums=[...scan.forums.values()].sort((a,b)=>a.bar.localeCompare(b.bar,'zh-CN'))
-    return {forums,discovery_status:scan.status,discovery_checked:scan.checked,discovery_unverified:scan.unverified}
+    if(!account||!ref)return {forums:[],discovery_status:'login_required'}
+    const state=scan?.account===account&&scan.ref===ref
+      ? {...scan,forums:[...scan.forums.values()]} : this._savedForums(account)?.value
+    if(!state)return {forums:[],discovery_status:'idle'}
+    const forums=state.forums.sort((a,b)=>a.bar.localeCompare(b.bar,'zh-CN'))
+    return {forums,discovery_status:state.status,discovery_checked:state.checked,discovery_unverified:state.unverified}
   }
   discoverForums({refresh=false}={}){
     this._extension();this.assertActive()
     const account=tiebaBlacklistAccount(this.store),settings=tiebaBlacklistSettings(this.store),ref=settings?.credential_ref
     if(!account||!ref)return this.managedForums()
-    const previous=this.discovery
-    if(previous?.account===account&&previous.ref===ref&&(previous.status==='scanning'||!refresh&&this.store.now()-previous.finished_at<600000))return this.managedForums()
-    const scan={account,ref,forums:new Map(),status:'scanning',checked:0,unverified:0}
+    const previous=this.discovery,savedForums=this._savedForums(account)?.value
+    const sameBinding=previous?.account===account&&previous.ref===ref
+    if(sameBinding&&previous.status==='scanning'||!refresh&&(sameBinding||savedForums))return this.managedForums()
+    const scan={account,ref,forums:new Map((savedForums?.forums??[]).map(item=>[canonicalBar(item.bar),item])),status:'scanning',checked:0,unverified:0}
     this.discovery=scan
     const stillBound=()=>{
       this.assertActive()
@@ -59,11 +67,12 @@ export class NativeTiebaModeration {
         try{bar=canonicalBar(name)}catch{continue}
         if(seen.has(bar))continue
         seen.add(bar)
-        const role=await this.tieba.currentForumRole(bar,{timeout_ms:15000})
+        const role=await this.tieba.currentForumRole(bar,{timeout_ms:15000,refresh})
         stillBound()
         scan.checked++
-        if(role.account_uid!==account){scan.unverified++;continue}
+        if(role.account_uid!==account||role.role!=='ordinary_user'&&!staff.has(role.role)){scan.unverified++;continue}
         if(staff.has(role.role))scan.forums.set(bar,{bar:role.bar,role:role.role})
+        else scan.forums.delete(bar)
       }
     }
     const seen=new Set()
@@ -74,7 +83,7 @@ export class NativeTiebaModeration {
         const observed=[...(this.tieba.forumRoles?.values()??[])].filter(row=>row.account_uid===account&&staff.has(row.role)).map(row=>row.bar)
         const saved=this.store.db.prepare(`SELECT DISTINCT json_extract(value_json,'$.bar') bar FROM documents
           WHERE type='tieba_moderation_rules' AND json_extract(value_json,'$.account_uid')=?`).all(account).map(row=>row.bar)
-        await verify([...observed,...(settings.tieba?.bars??[]),...saved])
+        await verify([...scan.forums.keys(),...observed,...(settings.tieba?.bars??[]),...saved])
         const pages=new Set()
         for(let page=1;;page++){
           stillBound()
@@ -86,8 +95,17 @@ export class NativeTiebaModeration {
           if(!has_more)break
         }
         scan.status=scan.unverified?'partial':'ready'
-      }catch{scan.status=scan.checked?'partial':'unavailable'}
-      finally{scan.finished_at=this.store.now()}
+      }catch{scan.status=scan.checked||savedForums?'partial':'unavailable'}
+      if(scan.status!=='unavailable'){
+        try{
+          this.store.transaction(()=>{
+            stillBound()
+            const prior=this._savedForums(account)
+            this.store.putDocument({id:forumKey(account),type:'tieba_moderation_forums',expected_revision:prior?.revision??0,
+              value:{account_uid:account,forums:[...scan.forums.values()],status:scan.status,checked:scan.checked,unverified:scan.unverified}})
+          })
+        }catch{scan.status='partial'}
+      }
     })()
     return this.managedForums()
   }
@@ -127,6 +145,7 @@ export class NativeTiebaModeration {
     const rules=text.split(/\r?\n/).map(row=>row.trim()).filter(Boolean)
     if(rules.length>100||rules.some(row=>row.length>1500)||redactText(text)!==text)throw Error('请录入有效的吧规，每行一条')
     const checked=await this._forum(bar)
+    this.assertActive()
     return this.store.putDocument({id:ruleKey(checked.account_uid,checked.bar),type:'tieba_moderation_rules',expected_revision,
       value:{account_uid:checked.account_uid,bar:checked.bar,rules,thread_id}})
   }
@@ -157,6 +176,7 @@ export class NativeTiebaModeration {
     }
     const {account_uid,...fields}=target
     const doc=this.store.transaction(()=>{
+      this.assertActive()
       const existing=this.store.getDocument(id);if(existing)return existing
       if(this.store.getDocument(rules.id)?.revision!==rules.revision)throw Error('吧规已更新，请重新审查')
       return this.store.putDocument({id,type:'tieba_moderation_action',expected_revision:0,value:{account_uid,target:fields,status:'prepared',expires_at:0,
@@ -171,7 +191,7 @@ export class NativeTiebaModeration {
     if(doc?.type!=='tieba_moderation_action'||doc.value.account_uid!==tiebaBlacklistAccount(this.store)||doc.value.status!=='prepared'||!doc.value.assessment)throw Error('这条处罚建议已变化')
     return this.store.putDocument({id,type:doc.type,expected_revision,value:{...doc.value,status:'rejected',detail:'主人驳回建议'}})
   }
-  _extension(){const ext=this.extension();if(!ext)throw Error('尚未启用贴吧吧务附属插件');return ext}
+  _extension(){const ext=this.extension();if(!ext)throw Error('尚未启用「贴吧-吧务管理」模块');return ext}
   async _checkedUser({portrait,user_uid},cred,account_uid){
     const user=await this.tieba._profile(portrait,cred)
     if(!uid(user.uid)||user.uid===account_uid||user_uid&&user_uid!==user.uid)throw Error('目标用户主页和数字 UID 不一致，或目标是本账号')
@@ -191,7 +211,7 @@ export class NativeTiebaModeration {
       if(error?.code!=='tieba_bar_owner_protected')throw error
       return {ok:false,message:error.message}
     }
-    return {ok:true,message:'已核对封禁对象。如需封禁，请在「欧鲸鲸-吧务管理」里核对并确认操作。'}
+    return {ok:true,message:'已核对封禁对象。如需封禁，请在「平台 → 贴吧 → 贴吧-吧务管理」中核对并确认操作。'}
   }
   async _checkedTarget(source){
     const checked=this._extension().normalize(source),s=this.tieba

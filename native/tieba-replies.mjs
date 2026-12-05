@@ -1,6 +1,7 @@
 /** Public reply notifications. Protocol reference: lumina37/aiotieba get_replys (Unlicense). */
 import {createHash} from 'node:crypto'
 import {NativeMemory} from './memory.mjs'
+import {NATIVE_OUTBOX_STATUS_SQL} from './outbox.mjs'
 import {TiebaError,tiebaId,pbFields,pbInt,pbBytes,pbString,encodeSubRequest,encodePageRequest,parseSubPage,parsePostPage,parseTiebaContent} from './tieba-http.mjs'
 import {parseTiebaReadText} from './tieba-content.mjs'
 import {redactText} from './memory-rules.mjs'
@@ -155,7 +156,13 @@ export class NativeTiebaReplies{
     if(topicVerified)addImages(topic,topicRecord,'topic')
     return {target,text,source_context,mention_labels,speaker:{uid:row.actor.uid,name:row.actor.name,role:'counterpart'},thread_context,quoted_context:{records:records.slice(0,2),authority:'quoted_public_source'},nearby_context:{records:nearby,authority:row.is_sub_reply?'public_same_floor':'public_same_thread'},public_image_sources,feedbackParent}
   }
-  existing(row){return this.store.db.prepare("SELECT id,status FROM actions WHERE platform='tieba' AND kind='tieba.reply' AND status IN ('confirmed','queued','leased','submitting','submitted','unknown') AND json_extract(target_json,'$.thread_id')=? AND (json_extract(target_json,'$.sub_reply_id')=? OR (json_extract(target_json,'$.post_id')=? AND json_extract(target_json,'$.sub_reply_id') IS NULL)) LIMIT 1").get(row.thread_id,row.reply_id,row.reply_id)}
+  existing(row){
+    return this.store.db.prepare(`SELECT id,status FROM
+      (SELECT id,(${NATIVE_OUTBOX_STATUS_SQL}) AS status FROM actions WHERE platform='tieba' AND kind='tieba.reply'
+        AND json_extract(target_json,'$.thread_id')=?
+        AND (json_extract(target_json,'$.sub_reply_id')=? OR (json_extract(target_json,'$.post_id')=? AND json_extract(target_json,'$.sub_reply_id') IS NULL)))
+      WHERE status IN ('confirmed','queued','leased','submitting','submitted','unknown') LIMIT 1`).get(row.thread_id,row.reply_id,row.reply_id)
+  }
   async poll({force=false}={}){if(this.flight)return this.flight;const work=this._poll({force});this.flight=work;try{const result=await work;this.health={...result,checked_at:this.service._now()};return result}catch(error){this.health={polled:false,queued:0,unresolved:1,reason:typeof error.code==='string'?error.code:'check_failed',checked_at:this.service._now(),model_calls:0};throw error}finally{this.flight=null}}
   async _poll({force}){
     const s=this.service;s._assertRun?.();const cfg=this.settings(),state=this.state(),now=s._now()

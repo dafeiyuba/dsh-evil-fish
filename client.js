@@ -1,4 +1,4 @@
-/* 欧鲸鲸统一客户端；由 scripts/build-client.mjs 按顺序拼接，请编辑来源文件。 */
+/* 欧鲸鲸统一客户端；由 scripts/build-client.mjs 从客户端和主题源码生成。 */
 /* Native v3 administration client. This is the only settings client; no legacy plugin page is loaded. */
 window.__ModuleLoader__.load({
   id: 'dsh-companion-unified',
@@ -38,14 +38,16 @@ window.__ModuleLoader__.load({
       ['overview','首页',[['status','运行状态']]],
       ['persona','人设',[['main','主人设'],['qq','QQ人设'],['bilibili','B站人设'],['tieba','贴吧人设'],['speech','表达提醒'],['media','表情与图库'],['state','心情与状态']]],
       ['memory','记忆',[['search','找记忆'],['diary','日记'],['people','熟人'],['learning','学习'],['settings','记忆设置']]],
-      ['activity','主动活动',[['queue','最近活动'],['opportunities','日常安排'],['budget','每天用量'],['school','托儿所']]],
+      ['activity','主动活动',[['queue','最近活动'],['trace','任务追踪'],['opportunities','日常安排'],['budget','每天用量'],['school','托儿所']]],
       ['platforms','平台',[['bilibili','B站'],['tieba','贴吧'],['qq','QQ']]],
+      ['modules','模块管理',[['catalog','模块列表'],['appearance','主题外观']]],
       ['portability','备份与更新',[['export','备份'],['import','恢复'],['update','检查更新']]],
     ]
-    NAV.sort((a,b)=>['overview','platforms','activity','persona','memory','portability'].indexOf(a[0])-['overview','platforms','activity','persona','memory','portability'].indexOf(b[0]))
+    NAV.sort((a,b)=>['overview','platforms','activity','persona','memory','modules','portability'].indexOf(a[0])-['overview','platforms','activity','persona','memory','modules','portability'].indexOf(b[0]))
     const f = (path,label,type='text',hint='',extra={}) => ({path,label,type,hint,...extra})
     const bool = (path,label,hint='') => f(path,label,'boolean',hint)
     const num = (path,label,hint='',extra={}) => f(path,label,'number',hint,extra)
+    const slider = (path,label,min,max,hint='',extra={}) => num(path,label,hint,{min,max,slider:true,...extra})
     const list = (path,label,hint='每行一项，也可用逗号分隔') => f(path,label,'list',hint)
     const select = (path,label,options,hint='') => f(path,label,'select',hint,{options})
     const choices = (path,label,options,hint='') => f(path,label,'choices',hint,{options})
@@ -55,7 +57,7 @@ window.__ModuleLoader__.load({
     const TIEBA_BAR_SELECTIONS = [PROACTIVE_POST_BARS,REPLY_EACH_READ_BARS]
     const FIELDS = {
       speech:{common:[bool('enabled','开启表达提醒','写回复时减少套话，让表达更自然。'),select('level','提示详细程度',[['light','简短'],['standard','标准']]),bool('repetition_hints','提醒重复句式','近期多次使用相似句式时，提醒大肥鱼根据当前话题调整表达。')],advanced:[]},
-      mood:{common:[bool('enabled','记录共享心情'),bool('policy.auto_judge','低频判断心情变化'),select('policy.inject_mode','带入对话的方式',[['off','不带入'],['mood','当前心情'],['event','有明显变化时']])],advanced:[num('policy.baseline','平常心情基线','0—100',{max:100}),num('policy.floor','心情下限','0—100',{max:100}),num('policy.decay_half_hours','平复一半所需小时','',{min:0.01,decimal:true}),num('policy.significant_delta','明显变化阈值'),num('policy.inject_per_day','每日心情注入上限')]},
+      mood:{common:[bool('enabled','记录共享心情'),bool('policy.auto_judge','低频判断心情变化'),select('policy.inject_mode','带入对话的方式',[['off','不带入'],['mood','当前心情'],['event','有明显变化时']])],advanced:[slider('policy.baseline','平常心情基线',0,100,'0—100',{decimal:true}),slider('policy.floor','心情下限',0,100,'0—100',{decimal:true}),num('policy.decay_half_hours','平复一半所需小时','',{min:0.01,decimal:true}),slider('policy.significant_delta','明显变化阈值',0,100,'',{decimal:true}),num('policy.inject_per_day','每日心情注入上限')]},
       hormone:{common:[bool('enabled','记录精力与压力'),select('mode','如何影响聊天',[['active','结合心情调整表达'],['observe','只观察变化']])],advanced:[
         num('policy.daily_token_budget','精力消耗基准（Token）','',{min:1,max:1000000000}),num('policy.rest_after_minutes','休息多久后恢复（分钟）','',{min:0.01,max:10000,decimal:true}),num('policy.recovery_half_hours','恢复一半所需小时','',{min:0.01,max:10000,decimal:true}),
         num('policy.day_energy_baseline','白天精力基线','',{max:100,decimal:true}),num('policy.night_energy_baseline','夜间精力基线','',{max:100,decimal:true}),num('policy.night_start_hour','夜间开始（几点）','',{max:23}),num('policy.night_end_hour','夜间结束（几点）','',{max:23}),num('policy.daily_recovery','跨天恢复幅度','',{max:100,decimal:true}),
@@ -64,7 +66,7 @@ window.__ModuleLoader__.load({
         num('policy.stress_cost','压力对消耗的影响','',{max:3,decimal:true}),num('policy.reward_cost','愉悦对消耗的缓解','',{max:3,decimal:true}),num('policy.reward_stress_decay','愉悦对压力平复的帮助','',{max:0.95,decimal:true}),num('policy.stress_recovery','压力对恢复的影响','',{max:3,decimal:true}),
         num('policy.stress_high','压力提示阈值','',{max:100,decimal:true}),num('policy.energy_low','低精力提示阈值','',{max:100,decimal:true}),num('policy.reward_high','愉悦提示阈值','',{max:100,decimal:true}),num('policy.boredom_high','无聊提示阈值','',{max:100,decimal:true}),num('policy.reminder_minutes','同一状态多久再提醒（分钟）','',{min:0.01,max:10000,decimal:true}),
       ]},
-      shared_media:{common:[num('expression.media_preference','表情、表情包与图库使用倾向','',{min:1,max:10,defaultValue:5})],advanced:[]},
+      shared_media:{common:[slider('expression.media_preference','表情、表情包与图库使用倾向',1,10,'',{defaultValue:5})],advanced:[]},
       memory:{common:[bool('memory.enabled','启用共享长期记忆'),num('memory.hit_limit','每次最多带入条数'),num('memory.max_injection_chars','每次带入记忆的字数上限')],advanced:[bool('memory.consolidation_enabled','允许整理记忆'),num('memory.consolidation_batches_per_day','每天最多整理批数'),num('memory.consolidation_source_limit','每批最多证据条数'),num('memory.consolidation_max_chars','每批整理字数上限'),bool('memory.backup_enabled','自动备份'),select('familiarity.sharing','熟人检索范围',[['global','全平台相关熟人'],['platform','仅当前平台']]),num('familiarity.max_people','每次最多熟人数','最多3人',{min:1,max:3}),num('familiarity.max_context_chars','熟人片段字数上限','最多180字',{min:32,max:180})]},
       learning:{common:[bool('enabled','从阅读与互动中积累学习'),num('max_reflections_per_task','每个任务最多反思条数'),num('max_context_chars','学习线索上下文字数')],advanced:[num('max_topics','最多保留兴趣主题数')]},
       learning_loop:{common:[bool('enabled','学习表达与用法'),bool('policy.review_once_daily','每天自动整理一次','按北京时间换日，有新来源时在谷时自动整理一批。手动整理继续按每日上限执行。'),num('policy.review_interval_minutes','自动整理间隔（分钟）','关闭每天自动整理一次后生效。',{min:1,max:10000,decimal:true}),num('policy.review_max_per_day','每日整理批次上限','设为 0 时暂停整理。开启每天自动整理一次时，自动整理每天最多一批。',{min:0,max:100}),num('policy.review_sources_per_batch','每次最多整理几条来源','',{min:1,max:10})],advanced:[
@@ -124,6 +126,8 @@ window.__ModuleLoader__.load({
     }
 
     const CSS = `
+/* DSH links each settings navigation row to the icon slot with the same section ID. */
+[data-shortcut-modal="settings"]>nav button:has([data-slot="settings.section.icon"] [data-oj-legacy-tieba-nav]){display:none}
 .oj3-platform-event{margin:5px 0;padding:10px 14px;border:1px solid currentColor;border-color:color-mix(in srgb,currentColor 14%,transparent);border-radius:10px;overflow-wrap:anywhere}
 .oj3-platform-event-heading{font-size:12px;font-weight:600;opacity:.78}
 .oj3-platform-event-body{margin:4px 0;white-space:pre-wrap;line-height:1.55}
@@ -142,10 +146,11 @@ window.__ModuleLoader__.load({
 .oj3 button:focus-visible,.oj3 input:focus-visible,.oj3 textarea:focus-visible,.oj3 select:focus-visible,.oj3 summary:focus-visible{outline:2px solid var(--oj-brand);outline-offset:3px}
 .oj3 .oj3-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:17px;min-width:0}.oj3-head>div{min-width:0}.oj3-head>.oj3-btn{flex:none}
 .oj3 .oj3-subtitle,.oj3 .oj3-hint{color:var(--oj-muted);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
-.oj3 .oj3-nav{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px;padding:4px;border:1px solid var(--oj-border);border-radius:12px;margin-bottom:16px;min-width:0}
+.oj3 .oj3-nav{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;padding:4px;border:1px solid var(--oj-border);border-radius:12px;margin-bottom:16px;min-width:0}
 .oj3 .oj3-tab{border:0;background:transparent;padding:9px 6px;min-height:38px;min-width:0;border-radius:8px;white-space:nowrap;text-align:center}
 .oj3 .oj3-tab[aria-selected=true]{background:var(--oj-brand);color:var(--dsw-alias-label-primary-foreground,#fff)}
 .oj3 .oj3-layout{display:grid;grid-template-columns:142px minmax(0,1fr);gap:20px;align-items:start;min-width:0}
+.oj3 .oj3-layout[data-has-subnav=false]{grid-template-columns:minmax(0,1fr)}
 .oj3 .oj3-subnav{display:flex;flex-direction:column;gap:4px;border-right:1px solid var(--oj-border);padding-right:12px;position:sticky;top:8px;min-width:0}
 .oj3 .oj3-subtab{border:0;background:transparent;text-align:left;padding:8px 10px;min-height:36px;min-width:0;border-radius:7px;color:var(--oj-muted);white-space:nowrap}
 .oj3 .oj3-subtab[aria-selected=true]{background:rgba(100,130,180,.12);color:var(--oj-brand);font-weight:600}
@@ -154,6 +159,9 @@ window.__ModuleLoader__.load({
 .oj3 .oj3-note{border-radius:8px;background:rgba(110,130,160,.08);padding:11px 13px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;max-width:100%}
 .oj3 .oj3-error{color:var(--dsw-alias-state-error-primary,#bc3d38);border:1px solid currentColor}.oj3 .oj3-success{color:var(--dsw-alias-state-success-primary,#27815b)}
 .oj3 .oj3-row{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:11px 0;border-bottom:1px solid var(--oj-border);min-width:0}.oj3-row>*{min-width:0}.oj3 .oj3-row:last-child{border-bottom:0}
+.oj3 .oj3-tieba-inbox-health{margin-block:8px 0;border-block-start:1px solid var(--oj-border)}
+.oj3 .oj3-tieba-inbox-health .oj3-row{display:block;padding-block:8px}
+.oj3 .oj3-tieba-inbox-health .oj3-inline{justify-content:space-between;gap:5px 10px}
 .oj3 .oj3-form-row{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr)}
 .oj3 .oj3-label{flex:1;display:block;min-width:0;margin:0;line-height:1.6;overflow-wrap:anywhere}.oj3 .oj3-field-title{display:block;font-weight:500}
 .oj3 .oj3-field-label{position:relative;display:flex;align-items:flex-start;gap:6px;min-width:0}.oj3 .oj3-field-label>.oj3-label{flex:0 1 auto}
@@ -164,6 +172,10 @@ window.__ModuleLoader__.load({
 .oj3 .oj3-setting-help-text[hidden]{display:none}
 .oj3 .oj3-field{display:block;background:var(--oj-bg);border:1px solid var(--oj-border);border-radius:7px;padding:8px 10px;width:100%;min-width:0;min-height:38px;line-height:1.5}
 .oj3 .oj3-control{flex:0 1 320px;width:100%;min-width:0;max-width:100%}.oj3 .oj3-row-toggle{grid-template-columns:minmax(0,1fr) auto}.oj3 .oj3-control-toggle{width:auto;justify-self:end;display:flex;align-items:flex-start;padding-top:2px}
+.oj3 .oj3-slider{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:12px;min-width:0}
+.oj3 .oj3-slider input[type=range]{display:block;width:100%;min-width:0;height:38px;margin:0;padding:0;accent-color:var(--oj-brand);cursor:pointer}
+.oj3 .oj3-slider input:disabled{opacity:.55;cursor:default}
+.oj3 .oj3-slider output{min-width:3ch;text-align:end;font-variant-numeric:tabular-nums}
 .oj3 textarea.oj3-field{min-height:86px;resize:vertical}.oj3 .oj3-manuscript{min-height:230px}
 .oj3 .oj3-persona-toolbar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:10px 0 14px;border-bottom:1px solid var(--oj-border);margin-bottom:15px}
 .oj3 .oj3-persona-toolbar .oj3-actions{margin:0}
@@ -234,6 +246,20 @@ window.__ModuleLoader__.load({
 .oj3 .oj3-task-card>details{margin-top:5px;padding-top:0;border:0}
 .oj3 .oj3-activity-state[data-tone=success]{color:var(--dsw-alias-state-success-primary,#27815b);background:rgba(55,150,101,.12)}
 .oj3 .oj3-activity-state[data-tone=warning]{color:var(--dsw-alias-state-warning-primary,#ad742a);background:rgba(199,147,69,.14)}
+.oj3 .oj3-module-list{list-style:none;margin:0;padding:0}
+.oj3 .oj3-module-list.oj3-module-children{box-sizing:border-box;flex:1 0 100%;min-width:0;padding-inline-start:14px;border-inline-start:1px solid var(--oj-border)}
+.oj3 .oj3-module-row{align-items:center;flex-wrap:wrap}
+.oj3 .oj3-module-summary{display:flex;flex:1 1 0;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px 14px;min-width:0}
+.oj3 .oj3-module-description{flex:1 1 230px}
+.oj3 .oj3-module-actions{justify-content:flex-end}
+.oj3 .oj3-module-actions .oj3-btn{min-height:32px;padding:4px 10px}
+.oj3 .oj3-module-disclosure.oj3-btn{display:inline-grid;place-items:center;flex:0 0 36px;width:36px;height:36px;padding:0;margin-inline-start:auto;border-color:transparent;background:transparent;color:var(--oj-muted)}
+.oj3 .oj3-module-disclosure.oj3-btn:hover,.oj3 .oj3-module-disclosure.oj3-btn:focus-visible{color:var(--oj-brand)}
+.oj3 .oj3-module-disclosure-icon{width:8px;height:8px;border-inline-end:2px solid currentColor;border-block-end:2px solid currentColor;transform:rotate(-45deg)}
+.oj3 .oj3-module-disclosure[aria-expanded=true] .oj3-module-disclosure-icon{transform:rotate(45deg)}
+.oj3 .oj3-module-tools .oj3-module-description{overflow-wrap:anywhere}
+.oj3 .oj3-module-link{display:inline-flex;align-items:center;color:var(--oj-brand);text-decoration:none}
+.oj3 a.oj3-module-link:focus-visible{outline:2px solid var(--oj-brand);outline-offset:3px}
 .oj3 .oj3-recent-source{padding:8px 10px;margin:8px 0;border-radius:7px;background:rgba(110,130,160,.07)}
 .oj3 .oj3-recent-source p{margin:4px 0 0;font-size:12px;line-height:1.6;white-space:pre-wrap}
 @container companion-panel (max-width:760px){.oj3 .oj3-layout{grid-template-columns:1fr;gap:12px}.oj3 .oj3-subnav{position:static;flex-direction:row;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--oj-border);padding:0 0 10px}.oj3 .oj3-subtab{text-align:center}}
@@ -244,7 +270,10 @@ window.__ModuleLoader__.load({
 .oj3 .oj3-head{margin-bottom:18px}.oj3 .oj3-head h2{font-size:22px;letter-spacing:.02em}.oj3 .oj3-nav{border:0;border-bottom:1px solid var(--oj-border);border-radius:0;padding:0 0 8px;gap:4px;margin-bottom:14px}.oj3 .oj3-tab{font-weight:500}.oj3 .oj3-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}.oj3 .oj3-subnav{display:flex;position:static;flex-direction:row;flex-wrap:wrap;gap:7px;border:0;padding:0;margin:0}.oj3 .oj3-subtab{flex:0 1 auto;min-height:32px;border:1px solid var(--oj-border);border-radius:18px;padding:5px 13px;text-align:center;white-space:normal}.oj3 .oj3-subtab[aria-selected=true]{font-weight:600}.oj3 .oj3-card{padding:18px;margin-bottom:14px;border-radius:12px}.oj3 .oj3-card>h3{font-size:16px;margin:0 0 12px}.oj3 .oj3-field-group{margin-top:20px}.oj3 .oj3-field-group>h4{font-size:12px;color:var(--oj-muted);font-weight:600;margin:0;padding:0 0 6px}.oj3 .oj3-field-group:first-child{margin-top:0}.oj3 .oj3-form-row{grid-template-columns:minmax(0,1fr) minmax(160px,.85fr);gap:16px;padding:12px 0}.oj3 .oj3-form-row:last-child{border-bottom:0}.oj3 .oj3-row-toggle{grid-template-columns:minmax(0,1fr) auto}.oj3 .oj3-field-title{font-size:13px}.oj3 .oj3-field{min-height:37px;border-radius:8px}.oj3 textarea.oj3-field{min-height:76px}.oj3 .oj3-manuscript{min-height:220px}.oj3 .oj3-btn{border-radius:8px}.oj3 .oj3-account-top{display:flex;justify-content:space-between;align-items:center;gap:12px}.oj3 .oj3-account-status{display:flex;align-items:center;gap:7px;font-weight:500}.oj3 .oj3-dot{height:7px;width:7px;border-radius:50%;background:var(--oj-muted);flex:none}.oj3 .oj3-dot-ready{background:#54ad80}.oj3 .oj3-dot-attention{background:#c79345}.oj3 .oj3-account-name{font-size:12px;color:var(--oj-muted);font-weight:400}.oj3 .oj3-account-tools{margin-top:12px}.oj3 .oj3-details{margin-top:10px;padding-top:8px}.oj3 .oj3-task-card>.oj3-inline{justify-content:space-between}.oj3 .oj3-task-summary{font-weight:400;font-size:13px}.oj3 .oj3-task-result{padding:10px;border-radius:8px}.oj3 .oj3-task-meta{font-size:11px;color:var(--oj-muted);margin-top:9px}.oj3 .oj3-statgrid{margin:10px 0;gap:9px}.oj3 .oj3-stat{border:0;background:rgba(115,130,150,.06);padding:12px;border-radius:9px}.oj3 .oj3-stat .oj3-value{font-size:clamp(12px,calc(150cqi / var(--oj-value-length,9)),23px)}.oj3 .oj3-status-list .oj3-platform-row{padding:12px 0}.oj3 .oj3-platform-row>.oj3-btn{min-height:30px;padding:4px 10px}.oj3 .oj3-platform-state{text-align:left}.oj3 .oj3-note{border-radius:8px}.oj3 details>summary{font-size:12px}.oj3 .oj3-primary{font-weight:500}
 @container companion-panel (max-width:680px){.oj3 .oj3-nav{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @container companion-panel (max-width:440px){.oj3 .oj3-form-row:not(.oj3-row-toggle){grid-template-columns:minmax(0,1fr);gap:7px}.oj3 .oj3-card{padding:14px}.oj3 .oj3-account-top{align-items:flex-start}.oj3 .oj3-statgrid{grid-template-columns:minmax(0,1fr)}.oj3 .oj3-subtab{padding:5px 10px}.oj3 .oj3-platform-row{flex-wrap:wrap}}
-`
+.oj3 .oj3-head-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:9px;min-width:0}
+@container companion-panel (max-width:440px){.oj3 .oj3-head{flex-wrap:wrap}.oj3 .oj3-head-actions{justify-content:flex-start}}
+@container companion-panel (440px < width <= 680px){.oj3:not([data-appearance="classic"]) .oj3-nav{grid-template-columns:repeat(4,minmax(0,1fr))}}
+` + "\n.oj3 .oj3-theme-legend {\n  position: absolute;\n  inline-size: 1px;\n  block-size: 1px;\n  padding: 0;\n  margin: -1px;\n  overflow: hidden;\n  clip-path: inset(50%);\n  white-space: nowrap;\n}\n\n.oj3 .oj3-theme-grid {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr);\n  gap: 12px;\n  min-inline-size: 0;\n  margin: 15px 0 0;\n  padding: 0;\n  border: 0;\n}\n\n@container companion-panel (min-width: 420px) {\n  .oj3 .oj3-theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n}\n\n@container companion-panel (min-width: 820px) {\n  .oj3 .oj3-theme-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }\n}\n\n.oj3 .oj3-theme-option {\n  position: relative;\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  align-items: center;\n  align-content: start;\n  gap: 9px;\n  min-inline-size: 0;\n  padding: 7px;\n  border: 1px solid var(--oj-border);\n  border-radius: 11px;\n  cursor: pointer;\n}\n\n.oj3 .oj3-theme-option:hover { border-color: var(--oj-brand); }\n.oj3 .oj3-theme-option:has(input:checked) { border-color: var(--oj-brand); box-shadow: inset 0 0 0 1px var(--oj-brand); }\n.oj3 .oj3-theme-option:has(input:focus-visible) { outline: 2px solid var(--oj-brand); outline-offset: 2px; }\n\n.oj3 .oj3-theme-option input[type=radio] {\n  position: absolute;\n  inset-block-start: 50%;\n  inset-inline-start: 50%;\n  inline-size: 1px;\n  block-size: 1px;\n  margin: 0;\n  opacity: 0;\n  pointer-events: none;\n}\n\n.oj3 .oj3-theme-name { min-inline-size: 0; margin-inline-start: 3px; overflow-wrap: anywhere; }\n.oj3 .oj3-theme-selection { display: grid; place-items: center; inline-size: 17px; block-size: 17px; margin-inline-end: 2px; border: 1px solid var(--oj-border); border-radius: 50%; }\n.oj3 .oj3-theme-option:has(input:checked) .oj3-theme-selection { border-color: var(--oj-brand); color: var(--oj-brand); }\n.oj3 .oj3-theme-option:has(input:checked) .oj3-theme-selection::before {\n  inline-size: 7px;\n  block-size: 4px;\n  border-inline-start: 1.5px solid currentColor;\n  border-block-end: 1.5px solid currentColor;\n  transform: translateY(-1px) rotate(-45deg);\n  content: \"\";\n}\n\n.oj3 .oj3-theme-preview {\n  --preview-ground: #eff3f6;\n  --preview-ink: #222e3a;\n  --preview-muted: #4a5c66;\n  --preview-card: #fff;\n  --preview-inset: #e6edf0;\n  --preview-line: #aebdc5;\n  --preview-accent: #327a71;\n  --preview-on-accent: #fff;\n  --preview-radius: 6px;\n  grid-column: 1 / -1;\n  display: grid;\n  grid-template-rows: minmax(39px, 1fr) min-content min-content;\n  align-content: stretch;\n  gap: 4px;\n  min-inline-size: 0;\n  inline-size: 100%;\n  min-block-size: 186px;\n  aspect-ratio: 1.6;\n  padding: 7px;\n  overflow: hidden;\n  border: 1px solid color-mix(in srgb, var(--preview-line) 75%, transparent);\n  border-radius: var(--preview-radius);\n  background: var(--preview-ground);\n  color: var(--preview-ink);\n  font: 7px/1.15 system-ui, \"PingFang SC\", \"Microsoft YaHei UI\", sans-serif;\n}\n\n.oj3 .oj3-theme-preview-head {\n  position: relative;\n  isolation: isolate;\n  display: flex;\n  align-items: flex-end;\n  justify-content: space-between;\n  min-inline-size: 0;\n  padding: 5px 7px;\n  overflow: hidden;\n  border-radius: var(--preview-radius);\n}\n\n.oj3 .oj3-theme-preview-identity { position: relative; z-index: 1; font-size: clamp(15px, 4.4cqi, 21px); font-weight: 830; line-height: 1; letter-spacing: -.07em; white-space: nowrap; }\n.oj3 .oj3-theme-preview-motif { display: none; position: absolute; inset-inline-end: 5px; inset-block: 0; inline-size: 46%; }\n\n.oj3 .oj3-theme-preview-nav {\n  display: grid;\n  grid-template-columns: repeat(4, minmax(0, 1fr));\n  gap: 2px;\n  min-inline-size: 0;\n  padding: 2px;\n  border: 1px solid var(--preview-line);\n  border-radius: var(--preview-radius);\n  background: var(--preview-card);\n}\n\n.oj3 .oj3-theme-preview-nav > span { padding: 2px 1px; border-radius: calc(var(--preview-radius) * .55); text-align: center; white-space: nowrap; }\n.oj3 .oj3-theme-preview-nav > span:first-child { background: var(--preview-accent); color: var(--preview-on-accent); font-weight: 700; }\n\n.oj3 .oj3-theme-preview-overview {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n  grid-template-areas: \"quick quick\" \"today today\" \"connections connections\";\n  gap: 4px;\n  min-inline-size: 0;\n}\n\n.oj3 .oj3-theme-preview-card {\n  display: grid;\n  align-content: start;\n  gap: 3px;\n  min-inline-size: 0;\n  padding: 3px 4px;\n  border: 1px solid var(--preview-line);\n  border-radius: var(--preview-radius);\n  background: var(--preview-card);\n}\n\n.oj3 .oj3-theme-preview-card > strong { font-size: 7.5px; line-height: 1.15; white-space: nowrap; }\n.oj3 .oj3-theme-preview-quick { grid-area: quick; }\n.oj3 .oj3-theme-preview-today { grid-area: today; }\n.oj3 .oj3-theme-preview-connections { grid-area: connections; }\n.oj3 .oj3-theme-preview-links, .oj3 .oj3-theme-preview-platforms { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-inline-size: 0; }\n\n.oj3 .oj3-theme-preview-links > span {\n  padding: 1px 2px;\n  border-radius: calc(var(--preview-radius) * .42);\n  background: var(--preview-inset);\n  font-size: 6px;\n  white-space: nowrap;\n}\n\n.oj3 .oj3-theme-preview-metrics { display: grid; grid-template-columns: 1.65fr 1fr 1fr; gap: 2px; min-inline-size: 0; }\n.oj3 .oj3-theme-preview-metrics > span { display: grid; gap: 1px; min-inline-size: 0; padding: 2px; border-radius: calc(var(--preview-radius) * .42); background: var(--preview-inset); }\n.oj3 .oj3-theme-preview-metrics > span > span { color: var(--preview-muted); font-size: 5px; white-space: nowrap; }\n.oj3 .oj3-theme-preview-metrics b { font-size: 7px; font-variant-numeric: tabular-nums; }\n.oj3 .oj3-theme-preview-platforms > span { padding-inline-end: 4px; font-size: 6px; white-space: nowrap; }\n.oj3 .oj3-theme-preview-platforms > span::before { display: inline-block; inline-size: 3px; block-size: 3px; margin-inline-end: 2px; border-radius: 50%; background: var(--preview-accent); vertical-align: 1px; content: \"\"; }\n\n.oj3 .oj3-theme-option[data-style=\"classic\"] .oj3-theme-preview {\n  --preview-ground: var(--dsw-alias-background-l1, #eff3f6);\n  --preview-ink: var(--dsw-alias-label-primary, #222e3a);\n  --preview-muted: var(--dsw-alias-label-tertiary, #4a5c66);\n  --preview-card: var(--dsw-alias-background-l2, #fff);\n  --preview-line: var(--dsw-alias-border-l2, #aebdc5);\n  --preview-accent: var(--dsw-alias-brand-primary, #327a71);\n  --preview-on-accent: var(--dsw-alias-label-primary-foreground, #fff);\n  --preview-inset: color-mix(in srgb, var(--preview-card), var(--preview-accent) 13%);\n}\n\n.oj3 .oj3-theme-option[data-style=\"glass\"] .oj3-theme-preview {\n  --preview-ground: linear-gradient(145deg, #ff9f90 1%, #c5adff 46%, #8ee0d2 100%);\n  --preview-ink: #292147;\n  --preview-muted: #51436e;\n  --preview-card: #faf6ffd1;\n  --preview-inset: #f4ecff;\n  --preview-line: #79639d57;\n  --preview-accent: #6749b0;\n  --preview-radius: 8px;\n}\n\n.oj3 .oj3-theme-option[data-style=\"glass\"] .oj3-theme-preview-head { border: 1px solid #fff9; background: linear-gradient(120deg, #fff5, #fff1); }\n.oj3 .oj3-theme-option:is([data-style=\"glass\"], [data-style=\"aurora\"]) .oj3-theme-preview-overview { grid-template-columns: 1.4fr minmax(0, 1fr); grid-template-areas: \"quick quick\" \"today connections\"; }\n\n.oj3 .oj3-theme-option[data-style=\"aurora\"] .oj3-theme-preview {\n  --preview-ground: radial-gradient(ellipse at 17% 15%, #795cf4, transparent 47%), radial-gradient(ellipse at 92% 84%, #7852a7, transparent 53%), radial-gradient(ellipse at 92% 12%, #258989, #171c3e 65%);\n  --preview-ink: #f7f3ff;\n  --preview-muted: #d4cef0;\n  --preview-card: #171838df;\n  --preview-inset: #30305a;\n  --preview-line: #aaa7e471;\n  --preview-accent: #e9a7ff;\n  --preview-on-accent: #201832;\n  --preview-radius: 6px;\n}\n\n.oj3 .oj3-theme-option[data-style=\"aurora\"] .oj3-theme-preview-head { background: linear-gradient(144deg, #212448c9, #282148df); }\n.oj3 .oj3-theme-option[data-style=\"aurora\"] .oj3-theme-preview-motif { display: block; }\n.oj3 .oj3-theme-option[data-style=\"aurora\"] .oj3-theme-preview-motif::before {\n  position: absolute;\n  inset-inline-end: 12%;\n  inset-block-start: 10%;\n  inline-size: 30px;\n  aspect-ratio: 1;\n  border: 3px solid #aaa7d049;\n  border-block-start-color: #d8cbfe;\n  border-radius: 50%;\n  transform: rotate(29deg);\n  content: \"\";\n}\n\n.oj3 .oj3-theme-option[data-style=\"swiss\"] .oj3-theme-preview {\n  --preview-ground: linear-gradient(90deg, #fa372a 0 4px, #f7f7f3 4px);\n  --preview-ink: #111;\n  --preview-muted: #555550;\n  --preview-card: #fffffc;\n  --preview-inset: #edece7;\n  --preview-line: #b9b8b2;\n  --preview-accent: #bd261c;\n  --preview-radius: 0px;\n  padding-inline-start: 10px;\n}\n\n.oj3 .oj3-theme-option[data-style=\"swiss\"] .oj3-theme-preview-head { border-block-end: 1px solid #171717; padding-inline-start: 0; }\n.oj3 .oj3-theme-option[data-style=\"swiss\"] .oj3-theme-preview-motif { display: flex; justify-content: end; align-items: center; }\n.oj3 .oj3-theme-option[data-style=\"swiss\"] .oj3-theme-preview-motif::before { inline-size: 22px; block-size: 22px; border-radius: 50%; background: #ff2b21; content: \"\"; }\n.oj3 .oj3-theme-option[data-style=\"swiss\"] .oj3-theme-preview-identity { letter-spacing: -.09em; }\n.oj3 .oj3-theme-option:is([data-style=\"swiss\"], [data-style=\"cyberpunk\"], [data-style=\"neumorphic\"], [data-style=\"isometric\"]) .oj3-theme-preview-overview {\n  grid-template-columns: minmax(0, 1fr) minmax(0, 1.33fr);\n  grid-template-areas: \"quick today\" \"connections connections\";\n}\n\n.oj3 .oj3-theme-option[data-style=\"cyberpunk\"] .oj3-theme-preview {\n  --preview-ground: repeating-linear-gradient(0deg, #070909 0 3px, #d5ff3820 3px 4px), #070909;\n  --preview-ink: #edf7e2;\n  --preview-muted: #b0caaa;\n  --preview-card: #121c14;\n  --preview-inset: #263628;\n  --preview-line: #526c40;\n  --preview-accent: #d5ff38;\n  --preview-on-accent: #13210b;\n  --preview-radius: 0px;\n  font-family: ui-monospace, \"PingFang SC\", \"Microsoft YaHei UI\", monospace;\n}\n\n.oj3 .oj3-theme-option[data-style=\"cyberpunk\"] .oj3-theme-preview-head {\n  border: 1px solid #a0c738;\n  background: linear-gradient(130deg, #121c14 80%, #6f3181 80% 83%, #172719 83%);\n  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));\n  padding-inline-start: 8px;\n}\n\n.oj3 .oj3-theme-option[data-style=\"cyberpunk\"] .oj3-theme-preview-identity { color: var(--preview-accent); text-shadow: 1px 0 #ff37a9; }\n.oj3 .oj3-theme-option[data-style=\"cyberpunk\"] .oj3-theme-preview-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }\n.oj3 .oj3-theme-option[data-style=\"cyberpunk\"] .oj3-theme-preview-links > span { padding-inline: 0; text-align: center; }\n\n.oj3 .oj3-theme-option[data-style=\"neumorphic\"] .oj3-theme-preview {\n  --preview-ground: #e7edf5;\n  --preview-ink: #273142;\n  --preview-muted: #506075;\n  --preview-card: #e9edf4;\n  --preview-inset: #dce3ef;\n  --preview-line: #b0c0d070;\n  --preview-accent: #4267d3;\n  --preview-radius: 8px;\n}\n\n.oj3 .oj3-theme-option[data-style=\"neumorphic\"] :is(.oj3-theme-preview-card, .oj3-theme-preview-nav) { box-shadow: -1px -1px 2px #fff, 1px 1px 2px #6f859d5c; }\n.oj3 .oj3-theme-option[data-style=\"neumorphic\"] .oj3-theme-preview-head { align-items: center; padding-inline-start: 27px; }\n.oj3 .oj3-theme-option[data-style=\"neumorphic\"] .oj3-theme-preview-head::before {\n  position: absolute;\n  inset-inline-start: 4px;\n  inline-size: 17px;\n  block-size: 17px;\n  border-radius: 50%;\n  background: radial-gradient(circle, #5576ff 0 2px, transparent 3px), #f1f6fc;\n  box-shadow: -2px -2px 4px white, 2px 2px 4px #7c91ac7a;\n  content: \"\";\n}\n\n.oj3 .oj3-theme-option[data-style=\"soft-gradient\"] .oj3-theme-preview {\n  --preview-ground: linear-gradient(125deg, #f7d6e2, #eee6f9 52%, #cce5f7);\n  --preview-ink: #403c59;\n  --preview-muted: #635b78;\n  --preview-card: #fefaffd8;\n  --preview-inset: #f0e7f9;\n  --preview-line: #ad94c25c;\n  --preview-accent: #6d58a7;\n  --preview-radius: 9px;\n}\n\n.oj3 .oj3-theme-option[data-style=\"soft-gradient\"] .oj3-theme-preview-identity { font-family: \"Songti SC\", Georgia, serif; }\n.oj3 .oj3-theme-option[data-style=\"soft-gradient\"] .oj3-theme-preview-motif { display: block; }\n.oj3 .oj3-theme-option[data-style=\"soft-gradient\"] .oj3-theme-preview-motif::before {\n  position: absolute;\n  inset-inline-end: 13%;\n  inset-block-start: 5%;\n  inline-size: 32px;\n  aspect-ratio: 1;\n  border-radius: 50%;\n  background: repeating-conic-gradient(from 10deg, #b08aca 0 3deg, transparent 3deg 20deg);\n  mask-image: radial-gradient(circle, transparent 11%, #000 24% 65%, transparent 74%);\n  content: \"\";\n}\n\n.oj3 .oj3-theme-option[data-style=\"ink\"] .oj3-theme-preview {\n  --preview-ground: repeating-linear-gradient(0deg, #f3f0e7 0 3px, #eeeae0 3px 4px);\n  --preview-ink: #27322d;\n  --preview-muted: #535f56;\n  --preview-card: #f7f4eb;\n  --preview-inset: #e6e9df;\n  --preview-line: #c2bdad;\n  --preview-accent: #963f31;\n  --preview-radius: 1px;\n  font-family: \"Songti SC\", Georgia, serif;\n}\n\n.oj3 .oj3-theme-option[data-style=\"ink\"] .oj3-theme-preview-head { border-block-end: 1px solid #a19e91; }\n.oj3 .oj3-theme-option[data-style=\"ink\"] .oj3-theme-preview-motif { display: block; inline-size: 72%; inset-inline-end: 0; }\n.oj3 .oj3-theme-option[data-style=\"ink\"] .oj3-theme-preview-motif::before {\n  position: absolute;\n  inset: 0;\n  background: linear-gradient(145deg, transparent 28%, #9ea89a 65%, #657e70 100%);\n  clip-path: polygon(0 100%, 0 91%, 29% 58%, 43% 67%, 52% 45%, 65% 54%, 82% 21%, 100% 70%, 100% 100%);\n  content: \"\";\n}\n\n.oj3 .oj3-theme-option[data-style=\"ink\"] .oj3-theme-preview-motif::after {\n  position: absolute;\n  inset-inline-end: 19%;\n  inset-block-start: 10%;\n  inline-size: 19px;\n  aspect-ratio: 1;\n  border-radius: 50%;\n  background: radial-gradient(circle, #889c8d80 0 40%, transparent 69%);\n  content: \"\";\n}\n\n.oj3 .oj3-theme-option[data-style=\"isometric\"] .oj3-theme-preview {\n  --preview-ground: linear-gradient(#64d8c72b 1px, transparent 1px) 0 0 / 13px 13px, linear-gradient(90deg, #64d8c72b 1px, transparent 1px) 0 0 / 13px 13px, radial-gradient(ellipse at 77% 13%, #2b5764, #142631 65%);\n  --preview-ink: #e6f6ff;\n  --preview-muted: #b6d6e3;\n  --preview-card: #162c3edb;\n  --preview-inset: #203b50;\n  --preview-line: #4d7484;\n  --preview-accent: #64d8c7;\n  --preview-on-accent: #132b37;\n  --preview-radius: 5px;\n}\n\n.oj3 .oj3-theme-option[data-style=\"isometric\"] .oj3-theme-preview-head { border-block-end: 1px solid #3a5968; }\n.oj3 .oj3-theme-option[data-style=\"isometric\"] .oj3-theme-preview-motif { display: block; }\n.oj3 .oj3-theme-option[data-style=\"isometric\"] .oj3-theme-preview-motif::before {\n  position: absolute;\n  inset-block-end: -1px;\n  inset-inline-end: 10%;\n  inline-size: 48px;\n  aspect-ratio: 1;\n  border: 1px solid #6adccc;\n  background: repeating-linear-gradient(90deg, transparent 0 6px, #65d8c74e 6px 7px),repeating-linear-gradient(0deg, transparent 0 6px, #65d8c74e 6px 7px),#163745;\n  transform: rotateX(60deg) rotateZ(45deg);\n  content: \"\";\n}\n\n.oj3 .oj3-theme-option[data-style=\"isometric\"] .oj3-theme-preview-motif > span {\n  position: absolute;\n  inset-block-end: 5px;\n  inset-inline-end: 33%;\n  inline-size: 16px;\n  block-size: 29px;\n  background: linear-gradient(90deg, #438f8b 50%, #64c7bf 50%);\n  clip-path: polygon(50% 0, 100% 15%, 100% 84%, 50% 100%, 0 84%, 0 15%);\n}\n\n.oj3 .oj3-theme-option[data-style=\"isometric\"] .oj3-theme-preview-motif > span::before { position: absolute; inset: 0 0 auto; block-size: 10px; background: #a5f0e2; clip-path: polygon(50% 0, 100% 47%, 50% 100%, 0 47%); content: \"\"; }\n.oj3 .oj3-theme-option[data-style=\"isometric\"] .oj3-theme-preview-motif > span:nth-child(2) { inset-inline-end: 55%; block-size: 19px; inline-size: 12px; }\n.oj3 .oj3-theme-option[data-style=\"isometric\"] .oj3-theme-preview-motif > span:nth-child(3) { inset-inline-end: 14%; block-size: 25px; background: linear-gradient(90deg, #476fae 50%, #7aa7f8 50%); }\n.oj3 .oj3-theme-option[data-style=\"isometric\"] .oj3-theme-preview-motif > span:nth-child(3)::before { background: #b2cafa; }\n\n@media (forced-colors: active) {\n  .oj3 .oj3-theme-option:has(input:checked) { border: 2px solid Highlight; }\n  .oj3 .oj3-theme-option:has(input:checked) .oj3-theme-selection { color: Highlight; }\n}\n\n.oj3[data-appearance=\"aurora\"] {\n  --oj-aurora-page: #0e1026;\n  --oj-aurora-magenta: #e45cff;\n  --oj-aurora-mint: #54e8d1;\n  --oj-aurora-ink: #f6f4ff;\n  --oj-aurora-surface: rgba(17, 20, 50, .78);\n  --oj-aurora-control: #181b3e;\n  --oj-aurora-control-line: #8283aa;\n  --oj-muted: #bcbbd7;\n  --oj-brand: #ee9bff;\n  --oj-border: #f6f4ff3d;\n  --oj-bg: #1b1d42;\n  --dsw-alias-state-success-primary: #8af5df;\n  --dsw-alias-state-warning-primary: #ffdfa6;\n  --dsw-alias-state-error-primary: #ffc0dc;\n  min-block-size: min(700px, calc(100vh - 96px));\n  color: var(--oj-aurora-ink);\n  color-scheme: dark;\n  padding: clamp(11px, 2.4vw, 28px);\n  border: 1px solid var(--oj-border);\n  border-radius: 25px;\n  background-color: var(--oj-aurora-page);\n  background-image:\n    radial-gradient(ellipse 28rem 20rem at 97% -7%, #54e8d1a1, transparent 77%),\n    radial-gradient(ellipse 39rem 30rem at 12% 7%, #5658ffc4, transparent 79%),\n    radial-gradient(ellipse 30rem 38rem at 100% 31%, #e45cff91, transparent 76%),\n    radial-gradient(ellipse 36rem 28rem at 48% 92%, #54e8d1ab, transparent 76%);\n}\n\n.oj3[data-appearance=\"aurora\"] .oj3-head {\n  position: relative;\n  isolation: isolate;\n  align-items: flex-start;\n  min-block-size: 146px;\n  padding: 19px clamp(14px, 2.6vw, 27px);\n  border: 1px solid #f6f4ff46;\n  border-radius: 24px;\n  background:\n    radial-gradient(ellipse 78% 180% at -12% -38%, #54e8d16e, transparent 83%),\n    radial-gradient(ellipse 80% 135% at 100% 130%, #5658ff6b, transparent 77%),\n    linear-gradient(107deg, #0e1026e3, #19173cbd 50%, #24214bcb);\n  box-shadow: inset 0 1px 0 #f6f4ff2c, 0 12px 39px #5658ff46;\n}\n\n.oj3[data-appearance=\"aurora\"] .oj3-head::after {\n  position: absolute;\n  z-index: -1;\n  inset-inline-end: 22px;\n  inset-block-end: 13px;\n  width: 60px;\n  height: 60px;\n  border: 9px solid #f6f4ff20;\n  border-block-start-color: #f6f4ffad;\n  border-radius: 50%;\n  box-shadow: 0 0 32px #54e8d134;\n  transform: rotate(27deg);\n  content: \"\";\n  pointer-events: none;\n}\n\n.oj3[data-appearance=\"aurora\"] .oj3-identity { align-self: end; }\n\n.oj3[data-appearance=\"aurora\"] .oj3-head h2 {\n  font: 750 clamp(28px, 6.7cqi, 52px)/1.08 Inter, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", system-ui, sans-serif;\n  letter-spacing: -.035em;\n}\n\n.oj3[data-appearance=\"aurora\"] :is(.oj3-card, .oj3-nav) {\n  border: 1px solid var(--oj-border);\n  border-radius: 24px;\n  background: var(--oj-aurora-surface);\n  box-shadow: inset 0 1px 0 #f6f4ff18, 0 13px 36px #0c0e2844;\n}\n\n.oj3[data-appearance=\"aurora\"] .oj3-card { padding: clamp(14px, 2.1vw, 23px); }\n.oj3[data-appearance=\"aurora\"] .oj3-card > h3 { font-size: 19px; font-weight: 650; }\n\n.oj3[data-appearance=\"aurora\"] .oj3-nav {\n  gap: 5px;\n  padding: 6px;\n  border-radius: 21px;\n}\n\n.oj3[data-appearance=\"aurora\"] :is(.oj3-tab, .oj3-subtab, .oj3-btn) { border-radius: 999px; }\n\n.oj3[data-appearance=\"aurora\"] :is(.oj3-btn, .oj3-subtab, .oj3-field, .oj3-setting-help-button, .oj3-setting-help-text, .oj3-gallery-preview) {\n  border-color: var(--oj-aurora-control-line);\n  background: var(--oj-aurora-control);\n}\n\n.oj3[data-appearance=\"aurora\"] .oj3-appearance .oj3-theme-select { color: var(--oj-aurora-ink); }\n.oj3[data-appearance=\"aurora\"] :is(input, textarea)::placeholder { color: var(--oj-muted); }\n.oj3[data-appearance=\"aurora\"] a { color: var(--oj-brand); }\n\n.oj3[data-appearance=\"aurora\"] :is(.oj3-tab, .oj3-subtab, .oj3-btn):hover:not(:disabled) {\n  background: #2f2852;\n  border-color: var(--oj-brand);\n}\n\n.oj3[data-appearance=\"aurora\"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-primary) {\n  color: var(--oj-aurora-page);\n  border-color: var(--oj-aurora-ink);\n  background: var(--oj-aurora-ink);\n  font-weight: 700;\n}\n\n.oj3[data-appearance=\"aurora\"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-primary):hover:not(:disabled) {\n  color: var(--oj-aurora-page);\n  background: var(--oj-aurora-magenta);\n  border-color: var(--oj-aurora-magenta);\n}\n\n.oj3[data-appearance=\"aurora\"] :is(.oj3-reply-like[aria-pressed=true], .oj3-activity-filters .oj3-btn[aria-pressed=true]) {\n  color: var(--oj-brand);\n  background: #2c224a;\n  border-color: var(--oj-brand);\n}\n\n.oj3[data-appearance=\"aurora\"] :is(.oj3-note, .oj3-badge, .oj3-stat, .oj3-gallery-image, .oj3-recent-source, .oj3-task-result) {\n  background: #232549;\n}\n\n.oj3[data-appearance=\"aurora\"] .oj3-stat,\n.oj3[data-appearance=\"aurora\"] .oj3-task-result { border: 1px solid var(--oj-border); }\n\n.oj3[data-appearance=\"aurora\"] .oj3-stat .oj3-value { color: var(--oj-aurora-mint); }\n\n.oj3[data-appearance=\"aurora\"] .oj3-activity-state[data-tone=success] {\n  color: var(--dsw-alias-state-success-primary);\n  background: #1c4040;\n}\n\n.oj3[data-appearance=\"aurora\"] .oj3-activity-state[data-tone=warning] {\n  color: var(--dsw-alias-state-warning-primary);\n  background: #433848;\n}\n\n.oj3[data-appearance=\"aurora\"] .oj3-error {\n  color: var(--dsw-alias-state-error-primary);\n  background: #482644;\n}\n\n.oj3[data-appearance=\"aurora\"] .oj3-progress { background: #353361; }\n.oj3[data-appearance=\"aurora\"] .oj3-progress > span {\n  background: linear-gradient(100deg, var(--oj-aurora-magenta), #9b98ff 51%, var(--oj-aurora-mint));\n}\n\n.oj3[data-appearance=\"aurora\"] :is(button, input, textarea, select, summary, a):focus-visible {\n  outline: 2px solid var(--oj-brand);\n  outline-offset: 3px;\n}\n\n@supports (backdrop-filter: blur(12px)) {\n  .oj3[data-appearance=\"aurora\"] :is(.oj3-head, .oj3-nav) { backdrop-filter: blur(12px); }\n}\n\n@container companion-panel (max-width: 440px) {\n  .oj3[data-appearance=\"aurora\"] :is(.oj3-head, .oj3-card) { border-radius: 18px; }\n  .oj3[data-appearance=\"aurora\"] .oj3-head { padding: 13px; gap: 9px; min-block-size: 104px; }\n  .oj3[data-appearance=\"aurora\"] .oj3-head::after { inset-inline-end: 11px; width: 46px; height: 46px; opacity: .65; }\n}\n\n@media (prefers-reduced-transparency: reduce) {\n  .oj3[data-appearance=\"aurora\"] :is(.oj3-head, .oj3-card, .oj3-nav) {\n    background: var(--oj-bg);\n    backdrop-filter: none;\n  }\n}\n\n@media (forced-colors: active) {\n  .oj3[data-appearance=\"aurora\"],\n  .oj3[data-appearance=\"aurora\"] :is(.oj3-head, .oj3-card, .oj3-nav) {\n    color: CanvasText;\n    background: Canvas;\n    border-color: CanvasText;\n    box-shadow: none;\n    backdrop-filter: none;\n  }\n  .oj3[data-appearance=\"aurora\"] .oj3-head::after { display: none; }\n  .oj3[data-appearance=\"aurora\"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-activity-filters .oj3-btn[aria-pressed=true], .oj3-reply-like[aria-pressed=true], .oj3-primary) {\n    color: HighlightText;\n    background: Highlight;\n    outline: 1px solid Highlight;\n  }\n  .oj3[data-appearance=\"aurora\"] :is(button, input, textarea, select, summary, a):focus-visible { outline-color: Highlight; }\n}\n\n.oj3[data-appearance=\"cyberpunk\"] {\n  --oj-cyber-page: #070909;\n  --oj-cyber-pink: #ff2fac;\n  --oj-cyber-input: #0b140c;\n  --oj-cyber-ink: #e9f3da;\n  --oj-cyber-control-line: #697e5e;\n  --oj-cyber-tint: #172118;\n  --oj-cyber-frame: #365038;\n  --oj-cyber-cut: 17px;\n  --oj-muted: #9bb39f;\n  --oj-brand: #d5ff38;\n  --oj-border: var(--oj-cyber-frame);\n  --oj-bg: #0f1510;\n  --dsw-alias-state-success-primary: #c6f68f;\n  --dsw-alias-state-warning-primary: #ffdf87;\n  --dsw-alias-state-error-primary: #ffb2dc;\n  min-block-size: min(700px, calc(100vh - 96px));\n  color: var(--oj-cyber-ink);\n  color-scheme: dark;\n  font-family: Consolas, \"SFMono-Regular\", \"Liberation Mono\", \"PingFang SC\", \"Microsoft YaHei UI\", \"Noto Sans CJK SC\", monospace;\n  padding: clamp(10px, 2.4vw, 25px);\n  border: 1px solid var(--oj-border);\n  border-radius: 0;\n  background-color: var(--oj-cyber-page);\n  background-image:\n    repeating-linear-gradient(transparent 0 3px, #f2ffe709 3px 4px),\n    linear-gradient(#d5ff3812 1px, transparent 1px),\n    linear-gradient(90deg, #d5ff3812 1px, transparent 1px);\n  background-size: auto, 24px 24px, 24px 24px;\n}\n\n.oj3[data-appearance=\"cyberpunk\"] :is(.oj3-head, .oj3-card, .oj3-nav) {\n  --oj-cyber-shape: polygon(0 0, calc(100% - var(--oj-cyber-cut)) 0, 100% var(--oj-cyber-cut), 100% 100%, var(--oj-cyber-cut) 100%, 0 calc(100% - var(--oj-cyber-cut)));\n  position: relative;\n  isolation: isolate;\n  border: 0;\n  border-radius: 0;\n  background: transparent;\n}\n\n/* Clip only the painted frame so keyboard outlines and field help stay visible. */\n.oj3[data-appearance=\"cyberpunk\"] :is(.oj3-head, .oj3-card, .oj3-nav)::before,\n.oj3[data-appearance=\"cyberpunk\"] :is(.oj3-head, .oj3-card, .oj3-nav)::after {\n  position: absolute;\n  z-index: -1;\n  clip-path: var(--oj-cyber-shape);\n  content: \"\";\n  pointer-events: none;\n}\n\n.oj3[data-appearance=\"cyberpunk\"] :is(.oj3-head, .oj3-card, .oj3-nav)::before {\n  inset: 0;\n  background: var(--oj-border);\n}\n\n.oj3[data-appearance=\"cyberpunk\"] :is(.oj3-head, .oj3-card, .oj3-nav)::after {\n  inset: 1px;\n  background: var(--oj-bg);\n}\n\n.oj3[data-appearance=\"cyberpunk\"] .oj3-head {\n  --oj-cyber-cut: 23px;\n  min-block-size: 104px;\n  padding: 14px clamp(14px, 3vw, 29px);\n}\n\n.oj3[data-appearance=\"cyberpunk\"] .oj3-head::before { background: var(--oj-brand); }\n\n.oj3[data-appearance=\"cyberpunk\"] .oj3-head h2 {\n  color: var(--oj-brand);\n  font: 900 clamp(29px, 4vw, 47px)/1.03 Impact, \"Arial Black\", \"PingFang SC\", \"Microsoft YaHei UI\", monospace;\n  letter-spacing: -.035em;\n  text-shadow: 3px 0 var(--oj-cyber-pink);\n}\n\n.oj3[data-appearance=\"cyberpunk\"] .oj3-nav {\n  --oj-cyber-cut: 11px;\n  gap: 3px;\n  padding: 5px 10px;\n}\n\n.oj3[data-appearance=\"cyberpunk\"] .oj3-card { padding: clamp(14px, 2vw, 21px); }\n.oj3[data-appearance=\"cyberpunk\"] .oj3-card > h3 { color: var(--oj-brand); font-size: 18px; }\n.oj3[data-appearance=\"cyberpunk\"] .oj3-card:is(:focus-within, :has(.oj3-setting-help-button[aria-expanded=true])) { z-index: 1; }\n.oj3[data-appearance=\"cyberpunk\"] .oj3-card:focus-within::before { background: var(--oj-cyber-control-line); }\n\n.oj3[data-appearance=\"cyberpunk\"] :is(.oj3-tab, .oj3-subtab, .oj3-field, .oj3-btn, .oj3-note, .oj3-badge, .oj3-stat, .oj3-setting-fold, .oj3-setting-help-text, .oj3-gallery-item, .oj3-task-result) {\n  border-radius: 0;\n}\n\n.oj3[data-appearance=\"cyberpunk\"] :is(.oj3-btn, .oj3-subtab, .oj3-field, .oj3-setting-help-button, .oj3-setting-help-text, .oj3-gallery-preview) {\n  border-color: var(--oj-cyber-control-line);\n  background: var(--oj-cyber-input);\n}\n\n.oj3[data-appearance=\"cyberpunk\"] .oj3-appearance .oj3-theme-select { color: var(--oj-cyber-ink); }\n.oj3[data-appearance=\"cyberpunk\"] :is(input, textarea)::placeholder { color: var(--oj-muted); }\n.oj3[data-appearance=\"cyberpunk\"] a { color: var(--oj-brand); }\n\n.oj3[data-appearance=\"cyberpunk\"] :is(.oj3-tab, .oj3-subtab, .oj3-btn):hover:not(:disabled) {\n  background: #242e1d;\n  border-color: var(--oj-brand);\n}\n\n.oj3[data-appearance=\"cyberpunk\"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-primary) {\n  color: var(--oj-cyber-page);\n  border-color: var(--oj-brand);\n  background: var(--oj-brand);\n  font-weight: 750;\n}\n\n.oj3[data-appearance=\"cyberpunk\"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-primary):hover:not(:disabled) {\n  color: var(--oj-cyber-page);\n  border-color: var(--oj-cyber-pink);\n  background: var(--oj-cyber-pink);\n}\n\n.oj3[data-appearance=\"cyberpunk\"] :is(.oj3-reply-like[aria-pressed=true], .oj3-activity-filters .oj3-btn[aria-pressed=true]) {\n  color: var(--oj-brand);\n  border-color: var(--oj-brand);\n  background: #28351a;\n  box-shadow: inset 0 -2px 0 var(--oj-cyber-pink);\n}\n\n.oj3[data-appearance=\"cyberpunk\"] :is(.oj3-badge, .oj3-note, .oj3-stat, .oj3-gallery-image, .oj3-recent-source, .oj3-task-result) {\n  background: var(--oj-cyber-tint);\n}\n\n.oj3[data-appearance=\"cyberpunk\"] .oj3-stat { border: 1px solid var(--oj-border); }\n.oj3[data-appearance=\"cyberpunk\"] .oj3-stat .oj3-value { color: var(--oj-brand); }\n\n.oj3[data-appearance=\"cyberpunk\"] .oj3-activity-state[data-tone=success] {\n  color: var(--dsw-alias-state-success-primary);\n  background: #1f3522;\n}\n\n.oj3[data-appearance=\"cyberpunk\"] .oj3-activity-state[data-tone=warning] {\n  color: var(--dsw-alias-state-warning-primary);\n  background: #422e12;\n}\n\n.oj3[data-appearance=\"cyberpunk\"] .oj3-error {\n  color: var(--dsw-alias-state-error-primary);\n  background: #431f36;\n}\n\n.oj3[data-appearance=\"cyberpunk\"] .oj3-progress {\n  border-radius: 0;\n  background: repeating-linear-gradient(90deg, #365038 0 8px, #0f1510 8px 11px);\n}\n\n.oj3[data-appearance=\"cyberpunk\"] .oj3-progress > span {\n  background: repeating-linear-gradient(90deg, var(--oj-brand) 0 8px, #0f1510 8px 11px);\n}\n\n.oj3[data-appearance=\"cyberpunk\"] :is(button, input, textarea, select, summary, a):focus-visible {\n  outline: 2px solid var(--oj-cyber-pink);\n  outline-offset: 3px;\n}\n\n@container companion-panel (max-width: 440px) {\n  .oj3[data-appearance=\"cyberpunk\"] .oj3-head { --oj-cyber-cut: 16px; padding: 12px 13px 22px; gap: 8px; }\n  .oj3[data-appearance=\"cyberpunk\"] .oj3-card { --oj-cyber-cut: 13px; }\n}\n\n@media (forced-colors: active) {\n  .oj3[data-appearance=\"cyberpunk\"],\n  .oj3[data-appearance=\"cyberpunk\"] :is(.oj3-head, .oj3-card, .oj3-nav) {\n    color: CanvasText;\n    background: Canvas;\n    border: 1px solid CanvasText;\n  }\n  .oj3[data-appearance=\"cyberpunk\"] :is(.oj3-head, .oj3-card, .oj3-nav)::before,\n  .oj3[data-appearance=\"cyberpunk\"] :is(.oj3-head, .oj3-card, .oj3-nav)::after { display: none; }\n  .oj3[data-appearance=\"cyberpunk\"] .oj3-head h2 { text-shadow: none; }\n  .oj3[data-appearance=\"cyberpunk\"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-activity-filters .oj3-btn[aria-pressed=true], .oj3-reply-like[aria-pressed=true], .oj3-primary) {\n    color: HighlightText;\n    background: Highlight;\n    outline: 1px solid Highlight;\n    box-shadow: none;\n  }\n  .oj3[data-appearance=\"cyberpunk\"] :is(button, input, textarea, select, summary, a):focus-visible { outline-color: Highlight; }\n}\n\n.oj3[data-appearance=\"glass\"] {\n  --oj-ink: #242143;\n  --oj-muted: #4b4362;\n  --oj-brand: #4a3496;\n  --oj-border: #62518145;\n  --oj-bg: #f7f3ff;\n  --oj-glass-rim: #ffffffb8;\n  --oj-glass-raised: 0 12px 34px #53437922, inset 0 1px 0 #ffffff80;\n  color: var(--oj-ink);\n  color-scheme: light;\n  padding: clamp(14px, 3.8cqi, 32px);\n  border: 1px solid var(--oj-glass-rim);\n  border-radius: 26px;\n  background:\n    radial-gradient(ellipse 53% 360px at 8% 26px, #ff9b8b, transparent 100%),\n    radial-gradient(ellipse 65% 500px at 98% 10%, #ae90ff, transparent 88%),\n    radial-gradient(ellipse 66% 515px at 52% 470px, #78e5d4, transparent 95%),\n    radial-gradient(ellipse 53% 580px at 96% 840px, #dbc9fa, transparent 90%),\n    #e5e1ff;\n}\n\n.oj3[data-appearance=\"glass\"] .oj3-head {\n  align-items: flex-start;\n  min-height: 160px;\n  padding: clamp(20px, 4.5cqi, 36px);\n  border-radius: 24px;\n}\n\n.oj3[data-appearance=\"glass\"] .oj3-identity {\n  align-self: end;\n  padding-block-end: 6px;\n}\n\n.oj3[data-appearance=\"glass\"] .oj3-head h2 {\n  font-family: Georgia, \"Songti SC\", \"Noto Serif CJK SC\", SimSun, serif;\n  font-size: clamp(30px, 6.4cqi, 52px);\n  font-weight: 500;\n  letter-spacing: -.045em;\n  line-height: 1.09;\n}\n\n.oj3[data-appearance=\"glass\"] :is(.oj3-head, .oj3-nav, .oj3-card) {\n  background-color: var(--oj-bg);\n  border: 1px solid var(--oj-glass-rim);\n  box-shadow: var(--oj-glass-raised);\n}\n\n.oj3[data-appearance=\"glass\"] .oj3-nav {\n  padding: 6px;\n  border-radius: 24px;\n}\n\n.oj3[data-appearance=\"glass\"] .oj3-card {\n  padding: clamp(16px, 3cqi, 24px);\n  border-radius: 22px;\n}\n\n.oj3[data-appearance=\"glass\"] .oj3-card > h3 {\n  font-size: 18px;\n  font-weight: 630;\n}\n\n.oj3[data-appearance=\"glass\"] .oj3-card:has(.oj3-setting-help-button[aria-expanded=true]) {\n  position: relative;\n  z-index: 1;\n}\n\n.oj3[data-appearance=\"glass\"] :is(.oj3-btn, .oj3-tab, .oj3-subtab, .oj3-theme-select) {\n  border-radius: 999px;\n}\n\n.oj3[data-appearance=\"glass\"] :is(.oj3-btn, .oj3-subtab, .oj3-setting-help-button, .oj3-field) {\n  background-color: #ffffff70;\n  border-color: var(--oj-border);\n}\n\n.oj3[data-appearance=\"glass\"] :is(.oj3-tab, .oj3-subtab, .oj3-btn):hover:not(:disabled) {\n  background-color: #ffffffe0;\n}\n\n.oj3[data-appearance=\"glass\"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-primary, .oj3-reply-like[aria-pressed=true], .oj3-activity-filters .oj3-btn[aria-pressed=true]) {\n  color: var(--oj-brand);\n  background-color: #fbf8ff;\n  border-color: #7360a47a;\n  box-shadow: 0 3px 12px #53437926, inset 0 0 0 1px #7360a449;\n  font-weight: 700;\n}\n\n.oj3[data-appearance=\"glass\"] :is(.oj3-note, .oj3-stat, .oj3-gallery-image, .oj3-recent-source, .oj3-badge) {\n  background-color: #ffffff4a;\n}\n\n.oj3[data-appearance=\"glass\"] .oj3-stat {\n  border: 1px solid #ffffff85;\n  border-radius: 14px;\n}\n\n.oj3[data-appearance=\"glass\"] :is(.oj3-setting-help-text, .oj3-gallery-preview) {\n  background-color: var(--oj-bg);\n}\n\n.oj3[data-appearance=\"glass\"] :is(.oj3-success, .oj3-activity-state[data-tone=success], .oj3-learning-card .oj3-learning-status[data-status=active]) {\n  color: #1a614b;\n}\n\n.oj3[data-appearance=\"glass\"] .oj3-activity-state[data-tone=success] { background: #e1f4ec; }\n.oj3[data-appearance=\"glass\"] .oj3-activity-state[data-tone=warning] { color: #70470c; background: #fff0d9; }\n.oj3[data-appearance=\"glass\"] .oj3-error { color: #8e2443; background: #ffedf1; }\n\n@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {\n  .oj3[data-appearance=\"glass\"] :is(.oj3-head, .oj3-nav, .oj3-card) {\n    background-color: #ffffff6b;\n    -webkit-backdrop-filter: blur(14px);\n    backdrop-filter: blur(14px);\n  }\n  .oj3[data-appearance=\"glass\"] .oj3-head { background-color: #ffffff4d; }\n}\n\n@container companion-panel (max-width: 460px) {\n  .oj3[data-appearance=\"glass\"] .oj3-head {\n    min-height: 0;\n    padding: 18px;\n  }\n  .oj3[data-appearance=\"glass\"] .oj3-identity { flex-basis: 100%; padding-block-end: 0; }\n}\n\n@media (prefers-reduced-transparency: reduce) {\n  .oj3[data-appearance=\"glass\"] :is(.oj3-head, .oj3-nav, .oj3-card) {\n    background-color: var(--oj-bg);\n    -webkit-backdrop-filter: none;\n    backdrop-filter: none;\n  }\n}\n\n@media (forced-colors: active) {\n  .oj3[data-appearance=\"glass\"], .oj3[data-appearance=\"glass\"] :is(.oj3-head, .oj3-nav, .oj3-card) {\n    color: CanvasText;\n    background: Canvas;\n    border-color: CanvasText;\n    box-shadow: none;\n    -webkit-backdrop-filter: none;\n    backdrop-filter: none;\n  }\n  .oj3[data-appearance=\"glass\"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-primary, .oj3-activity-filters .oj3-btn[aria-pressed=true], .oj3-reply-like[aria-pressed=true]) {\n    color: HighlightText;\n    background: Highlight;\n    outline: 1px solid Highlight;\n    box-shadow: none;\n  }\n}\n\n.oj3[data-appearance=\"ink\"] {\n  --oj-bg: #f5f3eb;\n  --oj-border: #c6c1b4;\n  --oj-muted: #535f56;\n  --oj-brand: #923d30;\n  --oj-ink-paper: #ece8de;\n  --oj-ink-text: #27322d;\n  --oj-ink-line: #77877d;\n  --oj-ink-shade: #e5e7de;\n  --oj-ink-control: #f0efe6;\n  --oj-ink-solid: #34453d;\n  --oj-ink-on-solid: #fffdf5;\n  --oj-ink-serif: 'Songti SC', 'Noto Serif CJK SC', 'Noto Serif SC', STSong, SimSun, Georgia, serif;\n  color-scheme: light;\n  color: var(--oj-ink-text);\n  padding: clamp(16px, 4%, 38px);\n  border: 1px solid var(--oj-border);\n  border-radius: 2px;\n  background-color: var(--oj-ink-paper);\n  background-image:\n    linear-gradient(115deg, rgb(255 255 255 / 37%), transparent 57%),\n    repeating-linear-gradient(0deg, rgb(37 48 41 / 2.7%) 0 1px, transparent 1px 6px);\n}\n\n.oj3[data-appearance=\"ink\"] .oj3-head {\n  isolation: isolate;\n  position: relative;\n  align-items: flex-end;\n  min-height: 112px;\n  padding: 16px 2px 19px;\n  margin-bottom: 10px;\n  border-bottom: 1px solid var(--oj-border);\n}\n\n.oj3[data-appearance=\"ink\"] .oj3-head::before,\n.oj3[data-appearance=\"ink\"] .oj3-head::after {\n  content: '';\n  position: absolute;\n  z-index: -1;\n  pointer-events: none;\n}\n\n.oj3[data-appearance=\"ink\"] .oj3-head::before {\n  inset: -8px 0 6px auto;\n  width: min(67%, 350px);\n  background:\n    radial-gradient(circle at 73% 37%, rgb(153 171 156 / 41%) 0 28px, rgb(153 171 156 / 26%) 31px, transparent 35px),\n    radial-gradient(ellipse 38% 26% at 94% 83%, rgb(102 127 113 / 32%), transparent 97%),\n    radial-gradient(ellipse at 81% 90%, rgb(106 132 113 / 19%), transparent 65%);\n}\n\n.oj3[data-appearance=\"ink\"] .oj3-head::after {\n  inset: auto 0 0 auto;\n  width: min(65%, 350px);\n  height: 72px;\n  background: linear-gradient(180deg, rgb(48 68 58 / 34%), rgb(104 124 110 / 15%) 60%, transparent);\n  clip-path: polygon(0 87%, 8% 73%, 22% 58%, 33% 36%, 43% 48%, 52% 33%, 63% 43%, 73% 14%, 81% 9%, 90% 29%, 100% 35%, 100% 100%, 0 100%);\n  filter: blur(3px);\n}\n\n.oj3[data-appearance=\"ink\"] :is(h2, h3, h4) {\n  font-family: var(--oj-ink-serif);\n  font-weight: 700;\n}\n\n.oj3[data-appearance=\"ink\"] .oj3-head h2 {\n  font-size: clamp(29px, 4.8cqi, 47px);\n  letter-spacing: .065em;\n  line-height: 1.2;\n  margin: 0;\n}\n\n.oj3[data-appearance=\"ink\"] .oj3-nav {\n  padding: 0 0 12px;\n  gap: 6px;\n  border: 0;\n  border-bottom: 1px solid var(--oj-border);\n  border-radius: 0;\n  background: transparent;\n}\n\n.oj3[data-appearance=\"ink\"] .oj3-tab {\n  border: 1px solid transparent;\n  border-block-end-width: 2px;\n  border-radius: 0;\n  color: var(--oj-ink-text);\n  font-weight: 650;\n}\n\n.oj3[data-appearance=\"ink\"] .oj3-subnav { gap: 9px; }\n\n.oj3[data-appearance=\"ink\"] .oj3-subtab {\n  color: var(--oj-muted);\n  background: transparent;\n  border: 1px solid var(--oj-border);\n  border-radius: 3px;\n}\n\n.oj3[data-appearance=\"ink\"] :is(.oj3-tab, .oj3-subtab, .oj3-btn):hover:not(:disabled) { background: var(--oj-ink-shade); }\n\n.oj3[data-appearance=\"ink\"] .oj3-tab[aria-selected=\"true\"] {\n  color: var(--oj-brand);\n  border-block-end-color: var(--oj-brand);\n  background: rgb(255 253 245 / 48%);\n  font-weight: 700;\n}\n\n.oj3[data-appearance=\"ink\"] :is(.oj3-subtab[aria-selected=\"true\"], .oj3-btn[aria-pressed=\"true\"]) {\n  color: var(--oj-brand);\n  border-color: var(--oj-brand);\n  background: var(--oj-bg);\n  font-weight: 700;\n}\n\n.oj3[data-appearance=\"ink\"] :is(.oj3-card, .oj3-learning-card, .oj3-gallery-item) {\n  background: var(--oj-bg);\n  border-color: var(--oj-border);\n  border-radius: 3px;\n}\n\n.oj3[data-appearance=\"ink\"] .oj3-card {\n  padding: clamp(16px, 2.8cqi, 24px) clamp(14px, 3.4cqi, 28px);\n  margin-bottom: 17px;\n}\n\n.oj3[data-appearance=\"ink\"] .oj3-card > h3 {\n  color: var(--oj-ink-solid);\n  font-size: 21px;\n  letter-spacing: .035em;\n  margin-bottom: 15px;\n}\n\n.oj3[data-appearance=\"ink\"] :is(.oj3-reply-text, .oj3-manuscript) {\n  font-family: var(--oj-ink-serif);\n  line-height: 1.85;\n}\n\n.oj3[data-appearance=\"ink\"] .oj3-activity-day .oj3-task-card {\n  padding: 12px 2px;\n  margin: 0;\n  border-top: 1px solid var(--oj-border);\n  background: none;\n  border-radius: 0;\n}\n\n.oj3[data-appearance=\"ink\"] :is(.oj3-field, .oj3-btn, .oj3-setting-fold, .oj3-setting-help-text, .oj3-gallery-preview) {\n  color: var(--oj-ink-text);\n  background: var(--oj-ink-control);\n  border-color: var(--oj-ink-line);\n  border-radius: 4px;\n}\n\n.oj3[data-appearance=\"ink\"] .oj3-field::placeholder { color: var(--oj-muted); opacity: 1; }\n\n.oj3[data-appearance=\"ink\"] .oj3-primary,\n.oj3[data-appearance=\"ink\"] .oj3-primary:hover:not(:disabled) {\n  color: var(--oj-ink-on-solid);\n  background: var(--oj-ink-solid);\n  border-color: var(--oj-ink-solid);\n}\n\n.oj3[data-appearance=\"ink\"] :is(.oj3-note, .oj3-stat, .oj3-task-result, .oj3-recent-source) {\n  background: var(--oj-ink-shade);\n  border-radius: 3px;\n}\n\n.oj3[data-appearance=\"ink\"] :is(.oj3-stat, .oj3-reply-text) { border-inline-start: 2px solid var(--oj-ink-line); }\n.oj3[data-appearance=\"ink\"] .oj3-badge { background: #e3e8dc; border-radius: 4px; }\n.oj3[data-appearance=\"ink\"] :is(.oj3-success, .oj3-learning-card .oj3-learning-status[data-status=\"active\"]) { color: #365b48; }\n.oj3[data-appearance=\"ink\"] .oj3-activity-state[data-tone=\"success\"] { color: #365b48; background: #e1eade; }\n.oj3[data-appearance=\"ink\"] .oj3-activity-state[data-tone=\"warning\"] { color: #684d22; background: #eee6d3; }\n.oj3[data-appearance=\"ink\"] .oj3-error { color: #8e392e; background: #f1e3da; border-color: currentColor; }\n.oj3[data-appearance=\"ink\"] .oj3-dot-ready { background: #365b48; }\n.oj3[data-appearance=\"ink\"] .oj3-dot-attention { background: #816534; }\n.oj3[data-appearance=\"ink\"] .oj3-progress { background: #d9dfd4; }\n.oj3[data-appearance=\"ink\"] .oj3-progress > span { background: var(--oj-ink-solid); }\n\n.oj3[data-appearance=\"ink\"] :is(button, input, textarea, select, summary, a):focus-visible {\n  outline: 2px solid var(--oj-brand);\n  outline-offset: 3px;\n}\n\n@container companion-panel (max-width: 440px) {\n  .oj3[data-appearance=\"ink\"] .oj3-head { min-height: 0; padding-block: 10px 14px; }\n  .oj3[data-appearance=\"ink\"] .oj3-head::after { height: 46px; }\n  .oj3[data-appearance=\"ink\"] .oj3-card { padding-block: 16px; }\n  .oj3[data-appearance=\"ink\"] .oj3-subtab { padding-inline: 8px; }\n}\n\n@media (forced-colors: active) {\n  .oj3[data-appearance=\"ink\"],\n  .oj3[data-appearance=\"ink\"] :is(.oj3-card, .oj3-tab, .oj3-subtab, .oj3-btn, .oj3-field, .oj3-stat, .oj3-note) {\n    color: CanvasText;\n    background: Canvas;\n    border-color: CanvasText;\n    box-shadow: none;\n  }\n\n  .oj3[data-appearance=\"ink\"] .oj3-head::before,\n  .oj3[data-appearance=\"ink\"] .oj3-head::after { display: none; }\n\n  .oj3[data-appearance=\"ink\"] :is(.oj3-tab[aria-selected=\"true\"], .oj3-subtab[aria-selected=\"true\"], .oj3-btn[aria-pressed=\"true\"], .oj3-primary) {\n    color: HighlightText;\n    background: Highlight;\n    border-color: Highlight;\n  }\n\n  .oj3[data-appearance=\"ink\"] :is(button, input, textarea, select, summary, a):focus-visible { outline-color: Highlight; }\n}\n\n.oj3[data-appearance=\"isometric\"] {\n  --oj-iso-plane: #101d2b;\n  --oj-iso-grid: rgba(100, 216, 199, .13);\n  --oj-iso-ink: #e3f3fc;\n  --oj-iso-inset: #203b50;\n  --oj-iso-blue: #7aa7f8;\n  --oj-iso-rim: #4c6f82;\n  --oj-iso-on-brand: #101d2b;\n  --oj-iso-success: #9be6d7;\n  --oj-iso-success-bg: #214544;\n  --oj-iso-warning: #f1d59a;\n  --oj-iso-warning-bg: #46392d;\n  --oj-iso-error: #ffb3ca;\n  --oj-iso-error-bg: #483043;\n  --oj-border: #3a5968;\n  --oj-muted: #abcad6;\n  --oj-brand: #64d8c7;\n  --oj-bg: #172d40;\n  padding: clamp(12px, 2.5vw, 25px);\n  border: 1px solid var(--oj-border);\n  border-radius: 14px;\n  color-scheme: dark;\n  color: var(--oj-iso-ink);\n  background-color: var(--oj-iso-plane);\n  background-image:\n    linear-gradient(90deg, var(--oj-iso-grid) 1px, transparent 1px),\n    linear-gradient(var(--oj-iso-grid) 1px, transparent 1px),\n    radial-gradient(ellipse at 76% 8%, #254c5b 0, transparent 57%);\n  background-size: 32px 32px, 32px 32px, auto;\n}\n.oj3[data-appearance=\"isometric\"] .oj3-head {\n  --oj-iso-scene-wide: clamp(138px, 44cqi, 340px);\n  position: relative;\n  isolation: isolate;\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) var(--oj-iso-scene-wide);\n  grid-template-rows: 1fr auto;\n  align-items: end;\n  gap: 9px 6px;\n  min-block-size: clamp(164px, 28cqi, 213px);\n  margin: 0 0 12px;\n  padding: 13px 13px 16px;\n  border-block-end: 1px solid var(--oj-border);\n}\n.oj3[data-appearance=\"isometric\"] :is(.oj3-identity, .oj3-head > :first-child) {\n  z-index: 1;\n  grid-column: 1;\n  grid-row: 1;\n  min-inline-size: 0;\n}\n.oj3[data-appearance=\"isometric\"] .oj3-head h2 {\n  font-size: clamp(31px, 7.5cqi, 64px);\n  font-weight: 850;\n  line-height: .98;\n  letter-spacing: -.065em;\n  text-wrap: balance;\n}\n.oj3[data-appearance=\"isometric\"] .oj3-head-actions {\n  z-index: 1;\n  grid-column: 1;\n  grid-row: 2;\n  justify-content: flex-start;\n  align-items: end;\n}\n.oj3[data-appearance=\"isometric\"] .oj3-iso-scene {\n  position: absolute;\n  z-index: 0;\n  inset-inline-end: 0;\n  inset-block: 0 3px;\n  inline-size: var(--oj-iso-scene-wide);\n  border-radius: 12px;\n  background: radial-gradient(ellipse at 53% 58%, #305d69 0%, rgba(48, 93, 105, .48) 32%, transparent 70%);\n  pointer-events: none;\n}\n.oj3[data-appearance=\"isometric\"] .oj3-iso-scene::before {\n  content: \"\";\n  position: absolute;\n  inset-inline-start: 15%;\n  inset-block-end: -3%;\n  inline-size: 69%;\n  aspect-ratio: 1;\n  border: 1px solid #6adccc;\n  background-color: #20374c;\n  background-image:\n    linear-gradient(90deg, rgba(100, 216, 199, .34) 1px, transparent 1px),\n    linear-gradient(rgba(100, 216, 199, .34) 1px, transparent 1px);\n  background-size: 19px 19px;\n  transform: perspective(550px) rotateX(62deg) rotateZ(45deg);\n  transform-origin: center;\n  box-shadow: 0 0 32px rgba(100, 216, 199, .27);\n}\n.oj3[data-appearance=\"isometric\"] .oj3-iso-tower {\n  --oj-iso-height: 98px;\n  --oj-iso-width: 59px;\n  --oj-iso-ridge: 16px;\n  --oj-iso-side: #345b6d;\n  --oj-iso-front: #61cabe;\n  --oj-iso-top: #92e4d8;\n  position: absolute;\n  inline-size: var(--oj-iso-width);\n  block-size: var(--oj-iso-height);\n  background-image: linear-gradient(90deg, var(--oj-iso-side) 50%, var(--oj-iso-front) 50%);\n  clip-path: polygon(50% 0, 100% var(--oj-iso-ridge), 100% calc(100% - var(--oj-iso-ridge)), 50% 100%, 0 calc(100% - var(--oj-iso-ridge)), 0 var(--oj-iso-ridge));\n}\n.oj3[data-appearance=\"isometric\"] .oj3-iso-tower::before {\n  content: \"\";\n  position: absolute;\n  inset: 0 0 auto;\n  block-size: calc(var(--oj-iso-ridge) * 2);\n  background: var(--oj-iso-top);\n  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);\n}\n.oj3[data-appearance=\"isometric\"] .oj3-iso-tower--mint { inset-inline-start: 42%; inset-block-end: 30%; }\n.oj3[data-appearance=\"isometric\"] .oj3-iso-tower--short {\n  --oj-iso-height: 57px;\n  --oj-iso-width: 43px;\n  --oj-iso-ridge: 11px;\n  --oj-iso-side: #254d64;\n  --oj-iso-front: #4aa99f;\n  --oj-iso-top: #7ed8c9;\n  inset-inline-start: 26%;\n  inset-block-end: 19%;\n}\n.oj3[data-appearance=\"isometric\"] .oj3-iso-tower--blue {\n  --oj-iso-height: 73px;\n  --oj-iso-width: 48px;\n  --oj-iso-ridge: 13px;\n  --oj-iso-side: #3a5c91;\n  --oj-iso-front: #7aa7f8;\n  --oj-iso-top: #a3c5ff;\n  inset-inline-start: 64%;\n  inset-block-end: 24%;\n}\n.oj3[data-appearance=\"isometric\"] .oj3-iso-scene::after {\n  content: \"\";\n  position: absolute;\n  inset-inline-start: 63%;\n  inset-block-start: 15%;\n  inline-size: 8px;\n  aspect-ratio: 1;\n  border-radius: 50%;\n  background: var(--oj-brand);\n  box-shadow: 0 0 0 9px rgba(100, 216, 199, .15), 0 0 18px var(--oj-brand);\n}\n.oj3[data-appearance=\"isometric\"] .oj3-nav {\n  margin-block-end: 17px;\n  padding: 5px;\n  border: 1px solid var(--oj-border);\n  border-radius: 9px;\n  background: var(--oj-bg);\n}\n.oj3[data-appearance=\"isometric\"] :is(.oj3-tab, .oj3-subtab) { border-radius: 6px; }\n.oj3[data-appearance=\"isometric\"] .oj3-tab { white-space: normal; }\n.oj3[data-appearance=\"isometric\"] :is(.oj3-tab:not([aria-selected=true]), .oj3-subtab:not([aria-selected=true])):hover:not(:disabled) { background: var(--oj-iso-inset); }\n.oj3[data-appearance=\"isometric\"] .oj3-card {\n  margin-block-end: 17px;\n  border: 1px solid var(--oj-border);\n  border-radius: 12px;\n  background: var(--oj-bg);\n  box-shadow: 0 12px 28px rgba(2, 16, 27, .37);\n}\n.oj3[data-appearance=\"isometric\"] .oj3-card > h3 {\n  padding: 0 0 9px;\n  border-block-end: 1px solid var(--oj-border);\n  color: var(--oj-iso-ink);\n  font-size: 18px;\n  font-weight: 780;\n}\n.oj3[data-appearance=\"isometric\"] :is(.oj3-field, .oj3-btn, .oj3-subtab, .oj3-setting-fold, .oj3-task-result, .oj3-learning-card, .oj3-gallery-item, .oj3-gallery-preview, .oj3-setting-help-text) {\n  border-color: var(--oj-border);\n  border-radius: 8px;\n  color: inherit;\n  background: var(--oj-iso-inset);\n}\n.oj3[data-appearance=\"isometric\"] .oj3-btn:hover:not(:disabled) { border-color: var(--oj-iso-blue); }\n.oj3[data-appearance=\"isometric\"] :is(.oj3-subtab[aria-selected=true], .oj3-btn[aria-pressed=true]) {\n  color: var(--oj-brand);\n  border-color: var(--oj-brand);\n  background: var(--oj-iso-plane);\n}\n.oj3[data-appearance=\"isometric\"] :is(.oj3-primary, .oj3-primary:hover:not(:disabled), .oj3-tab[aria-selected=true]) {\n  border-color: var(--oj-brand);\n  color: var(--oj-iso-on-brand);\n  background: var(--oj-brand);\n}\n.oj3[data-appearance=\"isometric\"] :is(.oj3-stat, .oj3-note, .oj3-badge, .oj3-recent-source) { background: var(--oj-iso-inset); }\n.oj3[data-appearance=\"isometric\"] .oj3-stat { border-block-start: 2px solid var(--oj-brand); }\n.oj3[data-appearance=\"isometric\"] .oj3-stat:nth-child(2n) { border-color: var(--oj-iso-blue); }\n.oj3[data-appearance=\"isometric\"] .oj3-badge { border: 1px solid var(--oj-border); }\n.oj3[data-appearance=\"isometric\"] :is(.oj3-success, .oj3-activity-state[data-tone=success], .oj3-learning-card .oj3-learning-status[data-status=active]) { color: var(--oj-iso-success); }\n.oj3[data-appearance=\"isometric\"] .oj3-activity-state[data-tone=success] { background: var(--oj-iso-success-bg); }\n.oj3[data-appearance=\"isometric\"] .oj3-activity-state[data-tone=warning] { color: var(--oj-iso-warning); background: var(--oj-iso-warning-bg); }\n.oj3[data-appearance=\"isometric\"] .oj3-error { color: var(--oj-iso-error); background: var(--oj-iso-error-bg); }\n.oj3[data-appearance=\"isometric\"] :is(button, input, textarea, select, summary, a):focus-visible { outline: 2px solid var(--oj-brand); outline-offset: 3px; }\n@container companion-panel (max-width: 520px) {\n  .oj3[data-appearance=\"isometric\"] .oj3-head {\n    --oj-iso-scene-wide: min(49cqi, 164px);\n    grid-template-columns: minmax(0, 1fr) var(--oj-iso-scene-wide);\n    min-block-size: 153px;\n    padding-inline: 8px;\n  }\n  .oj3[data-appearance=\"isometric\"] :is(.oj3-identity, .oj3-head > :first-child) { padding-block-end: 6px; }\n  .oj3[data-appearance=\"isometric\"] .oj3-head-actions { grid-column: 1 / -1; }\n  .oj3[data-appearance=\"isometric\"] .oj3-iso-scene { inset-block-end: 44px; }\n  .oj3[data-appearance=\"isometric\"] .oj3-iso-scene::before { inset-block-end: -1%; }\n  .oj3[data-appearance=\"isometric\"] .oj3-iso-tower { transform: scale(.68); transform-origin: bottom left; }\n}\n@media (forced-colors: active) {\n  .oj3[data-appearance=\"isometric\"] { border-color: CanvasText; background: Canvas; }\n  .oj3[data-appearance=\"isometric\"] .oj3-iso-scene { display: none; }\n  .oj3[data-appearance=\"isometric\"] .oj3-card { box-shadow: none; border-color: CanvasText; }\n  .oj3[data-appearance=\"isometric\"] :is(.oj3-primary, .oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-btn[aria-pressed=true]) {\n    outline: 1px solid Highlight;\n    outline-offset: -1px;\n  }\n  .oj3[data-appearance=\"isometric\"] :is(button, input, textarea, select, summary, a):focus-visible { outline: 2px solid Highlight; outline-offset: 3px; }\n}\n\n.oj3 {\n  --oj-section-gap: 14px;\n  --oj-workspace-rail: 142px;\n  --oj-workspace-gap: 20px;\n}\n\n.oj3[data-appearance=\"glass\"] { --oj-section-gap: 17px; --oj-workspace-rail: 132px; }\n.oj3[data-appearance=\"aurora\"] { --oj-section-gap: 20px; --oj-workspace-rail: 124px; --oj-workspace-gap: 24px; }\n.oj3[data-appearance=\"swiss\"] { --oj-section-gap: 16px; --oj-workspace-rail: 120px; --oj-workspace-gap: 25px; }\n.oj3[data-appearance=\"cyberpunk\"] { --oj-section-gap: 9px; --oj-workspace-rail: 132px; --oj-workspace-gap: 13px; }\n.oj3[data-appearance=\"neumorphic\"] { --oj-section-gap: 18px; --oj-workspace-rail: 136px; }\n.oj3[data-appearance=\"soft-gradient\"] { --oj-section-gap: 19px; --oj-workspace-gap: 24px; }\n.oj3[data-appearance=\"ink\"] { --oj-section-gap: clamp(14px, 2.65cqi, 22px); --oj-workspace-rail: 126px; --oj-workspace-gap: 24px; }\n.oj3[data-appearance=\"isometric\"] { --oj-section-gap: 13px; --oj-workspace-rail: 130px; --oj-workspace-gap: 16px; }\n\n.oj3 .oj3-overview-grid {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr);\n  grid-template-areas: \"quick\" \"today\";\n  gap: var(--oj-section-gap);\n  min-inline-size: 0;\n}\n\n.oj3 .oj3-overview-grid:has(.oj3-overview-connections) { grid-template-areas: \"quick\" \"today\" \"connections\"; }\n.oj3 .oj3-overview-grid > * { min-inline-size: 0; }\n.oj3 .oj3-overview-grid .oj3-card { block-size: 100%; margin: 0; }\n.oj3 .oj3-overview-quick { grid-area: quick; }\n.oj3 .oj3-overview-today { grid-area: today; container: companion-metrics / inline-size; }\n.oj3 .oj3-overview-connections { grid-area: connections; }\n.oj3 .oj3-overview-today .oj3-statgrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }\n.oj3 .oj3-overview-today .oj3-statgrid > .oj3-stat:last-child { grid-column: auto; }\n\n.oj3[data-appearance=\"cyberpunk\"] .oj3-overview-quick .oj3-quick-links {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));\n}\n\n.oj3[data-appearance=\"soft-gradient\"] .oj3-overview-grid { max-inline-size: 43rem; margin-inline: auto; }\n\n@container companion-metrics (max-width: 420px) {\n  .oj3 .oj3-overview-today .oj3-statgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n  .oj3 .oj3-overview-today .oj3-statgrid > .oj3-stat:first-child { grid-column: 1 / -1; }\n}\n\n@container companion-metrics (max-width: 290px) {\n  .oj3 .oj3-overview-today .oj3-statgrid { grid-template-columns: minmax(0, 1fr); }\n}\n\n@container companion-panel (min-width: 525px) {\n  .oj3:is([data-appearance=\"swiss\"], [data-appearance=\"cyberpunk\"], [data-appearance=\"isometric\"]) .oj3-overview-grid {\n    grid-template-columns: minmax(0, var(--oj-overview-quick, 1fr)) minmax(0, var(--oj-overview-today, 1.35fr));\n    grid-template-areas: \"quick today\";\n  }\n  .oj3:is([data-appearance=\"swiss\"], [data-appearance=\"cyberpunk\"], [data-appearance=\"isometric\"]) .oj3-overview-grid:has(.oj3-overview-connections) {\n    grid-template-areas: \"quick today\" \"connections connections\";\n  }\n  .oj3[data-appearance=\"swiss\"] .oj3-overview-grid { --oj-overview-today: 1.6fr; }\n  .oj3[data-appearance=\"cyberpunk\"] .oj3-overview-grid { --oj-overview-today: 1.18fr; }\n  .oj3[data-appearance=\"isometric\"] .oj3-overview-grid { --oj-overview-today: 1.4fr; }\n}\n\n@container companion-panel (min-width: 660px) {\n  .oj3:is([data-appearance=\"glass\"], [data-appearance=\"aurora\"]) .oj3-overview-grid:has(.oj3-overview-connections) {\n    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);\n    grid-template-areas: \"quick quick\" \"today connections\";\n  }\n  .oj3[data-appearance=\"neumorphic\"] .oj3-overview-grid:has(.oj3-overview-connections) {\n    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);\n    grid-template-areas: \"quick today\" \"connections connections\";\n  }\n  .oj3[data-appearance=\"neumorphic\"] .oj3-overview-grid:has(.oj3-overview-connections) .oj3-overview-quick .oj3-quick-links {\n    display: grid;\n    grid-template-columns: repeat(2, minmax(0, 1fr));\n  }\n}\n\n@container companion-panel (min-width: 761px) {\n  .oj3 .oj3-layout[data-has-subnav=\"true\"] {\n    grid-template-columns: var(--oj-workspace-rail) minmax(0, 1fr);\n    gap: var(--oj-workspace-gap);\n  }\n}\n\n.oj3 .oj3-loading {\n  --oj-loader-size: 128px;\n  --oj-visual-size: 76px;\n  position: relative;\n  isolation: isolate;\n  display: grid;\n  grid-template-columns: var(--oj-loader-size) minmax(0, 1fr);\n  align-items: center;\n  gap: clamp(12px, 5cqi, 32px);\n  min-block-size: 138px;\n  margin-block: 8px 16px;\n  padding: 15px clamp(12px, 5cqi, 32px);\n  border: 1px solid var(--oj-border);\n  border-radius: 12px;\n  background: var(--oj-bg);\n}\n.oj3 .oj3-loading[data-mode=\"refresh\"] {\n  --oj-loader-size: 82px;\n  --oj-visual-size: 48px;\n  min-block-size: 0;\n  padding-block: 7px;\n  gap: 12px;\n}\n.oj3 .oj3-loading-label { position: relative; z-index: 1; margin: 0; font-weight: 650; line-height: 1.45; }\n.oj3 .oj3-loading-visual { position: relative; min-inline-size: 0; block-size: var(--oj-visual-size); }\n\n.oj3 .oj3-loading[data-loader=\"classic\"] {\n  grid-template-columns: minmax(0, 1fr);\n  gap: 12px;\n  min-block-size: 0;\n  padding-block: 18px;\n}\n.oj3 .oj3-loading[data-loader=\"classic\"] .oj3-loading-label { grid-row: 1; }\n.oj3 .oj3-loading[data-loader=\"classic\"] .oj3-loading-visual { block-size: 5px; }\n.oj3 .oj3-load-track {\n  display: block;\n  block-size: 100%;\n  overflow: hidden;\n  border-radius: 100px;\n  background: color-mix(in srgb, var(--oj-brand) 16%, var(--oj-bg));\n}\n.oj3 .oj3-load-sweep {\n  display: block;\n  inline-size: 28%;\n  block-size: 100%;\n  border-radius: inherit;\n  background: var(--oj-brand);\n  animation: oj3-classic-sweep 1.65s ease-in-out infinite alternate;\n}\n@keyframes oj3-classic-sweep { to { transform: translateX(256%); } }\n\n.oj3 .oj3-loading[data-loader=\"glass\"] {\n  border-color: var(--oj-glass-rim);\n  border-radius: 22px;\n  background: linear-gradient(118deg, #fff9, #ffffff29), linear-gradient(140deg, #f596a92e, #7d90f34a 58%, #5dd4c34d);\n  box-shadow: var(--oj-glass-raised);\n  backdrop-filter: blur(12px);\n}\n.oj3 .oj3-load-pane {\n  position: absolute;\n  inset: 0 15% 24% 0;\n  inset-inline-start: calc(7% + 12% * var(--oj-piece));\n  inset-block-start: calc(12% * var(--oj-piece));\n  inset-block-end: calc(25% - 10% * var(--oj-piece));\n  inset-inline-end: calc(27% - 11% * var(--oj-piece));\n  border: 1px solid #fffffff0;\n  border-radius: 11px;\n  overflow: hidden;\n  background: linear-gradient(133deg, #ffffffb9, #e7e3ff41 45%, #91c8e672);\n  box-shadow: 0 8px 22px #433a7c23, inset 0 0 10px #ffffff85;\n  transform: rotate(calc((var(--oj-piece) - 1) * 7deg));\n  animation: oj3-glass-float 2.8s ease-in-out infinite alternate;\n  animation-delay: calc(var(--oj-piece) * -600ms);\n}\n.oj3 .oj3-load-pane:last-child::after {\n  position: absolute;\n  inset: 0;\n  content: \"\";\n  background: linear-gradient(114deg, transparent 27%, #fff9 46%, #fff8 54%, transparent 70%);\n  transform: translateX(-85%);\n  animation: oj3-glass-reflection 3.8s ease-in-out infinite;\n}\n@keyframes oj3-glass-float { to { transform: translateY(-8%) rotate(calc((var(--oj-piece) - 1) * 3deg)); } }\n@keyframes oj3-glass-reflection { 58%, 100% { transform: translateX(85%); } }\n\n.oj3 .oj3-loading[data-loader=\"aurora\"] {\n  grid-template-columns: minmax(0, 1fr);\n  justify-items: start;\n  align-content: end;\n  min-block-size: 146px;\n  overflow: hidden;\n  border-color: #a99af76e;\n  color: #f5f1ff;\n  background: #12132d;\n}\n.oj3 .oj3-loading[data-loader=\"aurora\"][data-mode=\"refresh\"] { min-block-size: 64px; }\n.oj3 .oj3-loading[data-loader=\"aurora\"] .oj3-loading-visual { position: absolute; inset: 0; block-size: auto; overflow: hidden; }\n.oj3 .oj3-loading[data-loader=\"aurora\"] .oj3-loading-label { align-self: end; text-shadow: 0 2px 10px #11112a; }\n.oj3 .oj3-load-curtain {\n  --oj-light: #6ac9e7ac;\n  position: absolute;\n  inset-inline-start: calc(14% + 20% * var(--oj-piece));\n  inset-block-start: -16%;\n  inline-size: 37%;\n  block-size: 115%;\n  transform: skewX(-22deg) rotate(-19deg);\n  transform-origin: top center;\n  border-radius: 70% 24% 72% 28%;\n  background: repeating-linear-gradient(99deg, transparent 0% 4%, #fff3 7%, transparent 9% 13%), linear-gradient(178deg, transparent 11%, var(--oj-light) 38%, #31244a00 80%);\n  filter: blur(9px);\n  animation: oj3-aurora-curtain 4.7s ease-in-out infinite alternate;\n  animation-delay: calc(-1250ms * var(--oj-piece));\n}\n.oj3 .oj3-load-curtain:nth-child(2) { --oj-light: #9976fbd9; }\n.oj3 .oj3-load-curtain:nth-child(3) { --oj-light: #68efd1b5; }\n@keyframes oj3-aurora-curtain {\n  from { transform: translateX(-9%) skewX(-22deg) rotate(-21deg); opacity: .57; }\n  to { transform: translateX(13%) skewX(12deg) rotate(-29deg); opacity: .98; }\n}\n\n.oj3 .oj3-loading[data-loader=\"swiss\"] {\n  border: 0;\n  border-block: 1px solid var(--oj-swiss-ink);\n  border-radius: 0;\n  background: var(--oj-swiss-paper);\n}\n.oj3 .oj3-loading[data-loader=\"swiss\"] .oj3-loading-label {\n  align-self: end;\n  padding-block-end: 6px;\n  border-block-end: 1px solid var(--oj-swiss-ink);\n  font-size: clamp(15px, 4cqi, 21px);\n  font-weight: 800;\n}\n.oj3 .oj3-load-type-grid {\n  display: grid;\n  grid-template-columns: repeat(4, minmax(0, 1fr));\n  grid-template-rows: repeat(2, minmax(0, 1fr));\n  gap: 1px;\n  block-size: 100%;\n  border: 1px solid var(--oj-swiss-ink);\n  background: var(--oj-swiss-ink);\n}\n.oj3 .oj3-load-tile {\n  background: var(--oj-swiss-paper);\n  animation: oj3-swiss-register 2.4s steps(1, end) infinite;\n  animation-delay: calc((var(--oj-piece) - 8) * 300ms);\n}\n.oj3 .oj3-load-tile:first-child { background: var(--oj-swiss-red); }\n@keyframes oj3-swiss-register { from { background: var(--oj-swiss-red); } 12.5%, to { background: var(--oj-swiss-paper); } }\n\n.oj3 .oj3-loading[data-loader=\"cyberpunk\"] {\n  grid-template-columns: minmax(0, 1fr) clamp(84px, 37%, 230px);\n  border: 0;\n  border-radius: 0;\n  background: repeating-linear-gradient(0deg, transparent 0 3px, #b6f79f12 3px 4px), #132019;\n  box-shadow: inset 4px 0 var(--oj-brand), inset -1px 0 var(--oj-cyber-frame), inset 0 1px var(--oj-cyber-frame), inset 0 -1px var(--oj-cyber-frame);\n  clip-path: polygon(0 0, calc(100% - 20px) 0, 100% 20px, 100% 100%, 0 100%);\n}\n.oj3 .oj3-loading[data-loader=\"cyberpunk\"] .oj3-loading-label {\n  grid-column: 1;\n  grid-row: 1;\n  color: var(--oj-brand);\n  letter-spacing: .07em;\n  text-shadow: 1px 1px var(--oj-cyber-pink);\n}\n.oj3 .oj3-loading[data-loader=\"cyberpunk\"] .oj3-loading-visual { grid-column: 2; }\n.oj3 .oj3-load-terminal {\n  position: relative;\n  display: grid;\n  grid-template-columns: repeat(12, minmax(0, 1fr));\n  align-items: end;\n  gap: 3px;\n  block-size: 100%;\n  padding: 7px 5px;\n  overflow: hidden;\n  border-block: 1px solid #b6ef5466;\n  background: repeating-linear-gradient(0deg, transparent 0 12px, #b6ef5430 12px 13px);\n}\n.oj3 .oj3-load-signal {\n  --oj-signal-height: 47%;\n  block-size: var(--oj-signal-height);\n  background: repeating-linear-gradient(0deg, #c4ed4c 0 5px, #dfff351f 5px 7px);\n  transform-origin: bottom;\n  animation: oj3-terminal-signal 1.65s steps(6, end) infinite alternate;\n  animation-delay: calc(-155ms * var(--oj-piece));\n}\n.oj3 .oj3-load-signal:nth-child(3n) { --oj-signal-height: 74%; }\n.oj3 .oj3-load-signal:nth-child(4n) { --oj-signal-height: 90%; background: repeating-linear-gradient(0deg,#ef5aab 0 5px,#f54e8c24 5px 7px); }\n.oj3 .oj3-load-scan {\n  position: absolute;\n  inset: 0;\n  transform: translateX(-80%) skewX(-18deg);\n  background: linear-gradient(90deg, transparent 45%, #d8ff3d45 76%, #e9ff88 78%, transparent 79%);\n  animation: oj3-terminal-scan 2.65s ease-in-out infinite;\n}\n@keyframes oj3-terminal-signal { from { transform: scaleY(.34); } to { transform: scaleY(1); } }\n@keyframes oj3-terminal-scan { 65%, 100% { transform: translateX(44%) skewX(-18deg); } }\n\n.oj3 .oj3-loading[data-loader=\"neumorphic\"] {\n  border-color: var(--oj-neu-highlight);\n  border-radius: 22px;\n  background: var(--oj-neu-well);\n  box-shadow: var(--oj-neu-lift);\n}\n.oj3 .oj3-loading[data-loader=\"neumorphic\"] .oj3-loading-visual { display: grid; place-items: center; }\n.oj3 .oj3-load-dial {\n  display: grid;\n  place-items: center;\n  block-size: 100%;\n  aspect-ratio: 1;\n  border-radius: 50%;\n  border: 1px solid var(--oj-neu-highlight);\n  background: var(--oj-neu-well);\n  box-shadow: var(--oj-neu-recess);\n}\n.oj3 .oj3-load-needle {\n  display: grid;\n  place-items: center;\n  block-size: 79%;\n  aspect-ratio: 1;\n  border-radius: 50%;\n  background: conic-gradient(from 43deg, #526ee5, #a4b5ed 19%, var(--oj-neu-well) 44%, var(--oj-neu-well));\n  animation: oj3-neumorphic-dial 2s linear infinite;\n}\n.oj3 .oj3-load-needle::after {\n  inline-size: 77%;\n  block-size: 77%;\n  border-radius: 50%;\n  content: \"\";\n  background: radial-gradient(circle, #8295d3 0 8%, transparent 9%), var(--oj-neu-well);\n  box-shadow: var(--oj-neu-lift);\n}\n@keyframes oj3-neumorphic-dial { to { transform: rotate(1turn); } }\n\n.oj3 .oj3-loading[data-loader=\"soft-gradient\"] {\n  border-color: #fff9;\n  border-radius: 24px;\n  background: linear-gradient(127deg, #fcf3f6, #f0e8fc 53%, #e8f2fd);\n  box-shadow: var(--oj-soft-shadow);\n}\n.oj3 .oj3-load-orb {\n  --oj-orb-fill: #eba9cb;\n  position: absolute;\n  inset-inline-start: calc(6% + 28% * var(--oj-piece));\n  inset-block-start: 15%;\n  inline-size: 37%;\n  block-size: 61%;\n  border-radius: 46% 54% 47% 53%;\n  background: radial-gradient(ellipse at 30% 25%, #fff8, transparent 53%), var(--oj-orb-fill);\n  filter: blur(2px);\n  opacity: .92;\n  transform: scale(.89);\n  animation: oj3-soft-breath 3s ease-in-out infinite alternate;\n  animation-delay: calc(var(--oj-piece) * -650ms);\n}\n.oj3 .oj3-load-orb:nth-child(2) { --oj-orb-fill: #af9cde; inset-block-start: 34%; }\n.oj3 .oj3-load-orb:nth-child(3) { --oj-orb-fill: #94c6e9; inset-block-start: 5%; }\n@keyframes oj3-soft-breath { to { transform: translateY(-7%) scale(1.14); border-radius: 59% 41% 59% 41%; } }\n\n.oj3 .oj3-loading[data-loader=\"ink\"] {\n  --oj-loader-size: 145px;\n  grid-template-columns: minmax(0, 1fr) var(--oj-loader-size);\n  border-radius: 1px;\n  background: repeating-linear-gradient(0deg, #f5f2e9 0 4px, #f2eee5 4px 5px);\n}\n.oj3 .oj3-loading[data-loader=\"ink\"][data-mode=\"refresh\"] { --oj-loader-size: 88px; }\n.oj3 .oj3-loading[data-loader=\"ink\"] .oj3-loading-label {\n  grid-column: 1;\n  grid-row: 1;\n  font-family: var(--oj-ink-serif);\n  font-weight: 700;\n}\n.oj3 .oj3-loading[data-loader=\"ink\"] .oj3-loading-visual { grid-column: 2; }\n.oj3 .oj3-load-wash {\n  position: absolute;\n  inset: 10% 9%;\n  border-radius: 33% 67% 46% 54% / 64% 46% 54% 36%;\n  background: radial-gradient(ellipse at 44% 51%, #5d7161bb 0 16%, #879a898c 37%, #b1b9a719 64%, transparent 74%);\n  filter: blur(2px);\n  opacity: .54;\n  transform: scale(.82) rotate(calc((var(--oj-piece) - 1) * 12deg));\n  animation: oj3-ink-spread 3.6s ease-out infinite;\n  animation-delay: calc(var(--oj-piece) * -1200ms);\n}\n.oj3 .oj3-load-drop {\n  position: absolute;\n  inset: 34% 38% 33% 29%;\n  border-radius: 69% 31% 51% 49% / 62% 57% 43% 38%;\n  transform: rotate(-18deg);\n  background: radial-gradient(ellipse at 53% 49%, #333e36 0 19%, #526658c9 48%, #75887930 79%);\n  filter: blur(1px);\n}\n@keyframes oj3-ink-spread {\n  from { transform: scale(.22) rotate(-17deg); opacity: .7; }\n  to { transform: scale(1.16) rotate(14deg); opacity: .06; }\n}\n\n.oj3 .oj3-loading[data-loader=\"isometric\"] {\n  border-color: var(--oj-iso-rim);\n  border-radius: 10px;\n  background: repeating-linear-gradient(148deg, transparent 0 13px, #64d8c71a 13px 14px), var(--oj-bg);\n}\n.oj3 .oj3-load-base {\n  position: absolute;\n  inset: 51% 7% 0;\n  clip-path: polygon(49% 0, 100% 48%, 51% 100%, 0 53%);\n  background: repeating-linear-gradient(31deg, transparent 0 10px, #78e3da75 10px 11px), repeating-linear-gradient(150deg, #2e52624a 0 10px, #7cd0da7a 10px 11px);\n}\n.oj3 .oj3-load-block {\n  --oj-block-front: #63c8be;\n  --oj-block-top: #a9f2e7;\n  --oj-block-shade: #357f85;\n  position: absolute;\n  inset-inline-start: calc(20% + var(--oj-piece) * 22%);\n  inset-block-end: calc(9% + var(--oj-piece) * 9%);\n  inline-size: 27%;\n  block-size: 58%;\n  clip-path: polygon(50% 0, 100% 17%, 100% 81%, 50% 100%, 0 81%, 0 17%);\n  background: linear-gradient(90deg, var(--oj-block-shade) 50%, var(--oj-block-front) 50%);\n  animation: oj3-isometric-stack 1.8s ease-in-out infinite alternate;\n  animation-delay: calc(var(--oj-piece) * -500ms);\n}\n.oj3 .oj3-load-block::before {\n  position: absolute;\n  inset: 0 0 65%;\n  clip-path: polygon(50% 0, 100% 51%, 50% 100%, 0 51%);\n  content: \"\";\n  background: var(--oj-block-top);\n}\n.oj3 .oj3-load-block:nth-child(3) { block-size: 84%; }\n.oj3 .oj3-load-block:nth-child(4) { --oj-block-front: #7ea5fc; --oj-block-top: #bfccff; --oj-block-shade: #4c6db6; }\n@keyframes oj3-isometric-stack { from { transform: translateY(13%) scaleY(.77); } to { transform: translateY(-13%) scaleY(1); } }\n\n@container companion-panel (max-width: 340px) {\n  .oj3 .oj3-loading { --oj-loader-size: 86px; --oj-visual-size: 56px; }\n  .oj3 .oj3-loading[data-loader=\"ink\"] { --oj-loader-size: 92px; }\n}\n@media (prefers-reduced-motion: reduce) {\n  .oj3 .oj3-loading *, .oj3 .oj3-loading *::before, .oj3 .oj3-loading *::after { animation: none !important; }\n  .oj3 .oj3-load-scan { display: none; }\n}\n@media (prefers-reduced-transparency: reduce) {\n  .oj3 .oj3-loading[data-loader=\"glass\"] { background: var(--oj-bg); backdrop-filter: none; }\n  .oj3 .oj3-load-pane { background: #e6e4f1; }\n}\n@media (forced-colors: active) {\n  .oj3 .oj3-loading { border: 1px solid CanvasText; clip-path: none; color: CanvasText; background: Canvas; }\n  .oj3 .oj3-loading .oj3-loading-label { color: CanvasText; text-shadow: none; }\n  .oj3 .oj3-loading-visual { outline: 1px solid CanvasText; }\n  .oj3 .oj3-load-sweep { background: Highlight; forced-color-adjust: none; }\n}\n\n.oj3[data-appearance=\"neumorphic\"] {\n  --oj-bg: #e7ecf2;\n  --oj-border: #b3bfce;\n  --oj-muted: #526075;\n  --oj-brand: #3653bf;\n  --oj-neu-text: #273142;\n  --oj-neu-highlight: #f8fbff;\n  --oj-neu-shadow: #aab4c2;\n  --oj-neu-well: #e3e9f0;\n  --oj-neu-edge: #738298;\n  --oj-neu-accent: #5576ff;\n  --oj-neu-primary: #4161db;\n  --oj-neu-rise: 8px 9px 19px rgb(137 150 169 / 42%), -8px -8px 19px var(--oj-neu-highlight);\n  --oj-neu-lift: 4px 5px 9px rgb(145 157 176 / 47%), -4px -4px 10px var(--oj-neu-highlight);\n  --oj-neu-recess: inset 4px 4px 9px rgb(160 173 191 / 56%), inset -4px -4px 9px var(--oj-neu-highlight);\n  color-scheme: light;\n  color: var(--oj-neu-text);\n  padding: clamp(16px, 3.2vw, 32px);\n  border: 1px solid var(--oj-neu-highlight);\n  border-radius: 25px;\n  background-color: var(--oj-bg);\n  background-image: radial-gradient(ellipse at 18% -16%, #f2f5f9, transparent 62%);\n}\n\n.oj3[data-appearance=\"neumorphic\"] .oj3-head {\n  min-height: 78px;\n  padding: 6px 3px 13px;\n  margin-bottom: 18px;\n}\n\n.oj3[data-appearance=\"neumorphic\"] .oj3-head .oj3-identity {\n  display: flex;\n  align-items: center;\n  gap: 16px;\n}\n\n.oj3[data-appearance=\"neumorphic\"] .oj3-head .oj3-identity::before {\n  content: '';\n  width: 49px;\n  height: 49px;\n  flex: 0 0 49px;\n  border-radius: 50%;\n  background:\n    radial-gradient(circle, var(--oj-neu-accent) 0 4px, transparent 5px),\n    linear-gradient(150deg, var(--oj-neu-highlight), var(--oj-bg) 65%);\n  box-shadow: var(--oj-neu-rise), inset 1px 1px 3px #fff;\n}\n\n.oj3[data-appearance=\"neumorphic\"] .oj3-head h2 {\n  font-size: clamp(23px, 3.5vw, 35px);\n  font-weight: 750;\n  letter-spacing: .025em;\n}\n\n.oj3[data-appearance=\"neumorphic\"] .oj3-nav {\n  padding: 8px;\n  gap: 9px;\n  margin-bottom: 21px;\n  border: 0;\n  border-radius: 19px;\n  background: var(--oj-neu-well);\n  box-shadow: var(--oj-neu-recess);\n}\n\n.oj3[data-appearance=\"neumorphic\"] :is(.oj3-card, .oj3-learning-card, .oj3-gallery-item) {\n  background: var(--oj-bg);\n  border: 1px solid rgb(248 251 255 / 67%);\n  border-radius: 20px;\n  box-shadow: var(--oj-neu-rise);\n}\n\n.oj3[data-appearance=\"neumorphic\"] .oj3-card { margin-bottom: 22px; padding: 22px; }\n.oj3[data-appearance=\"neumorphic\"] .oj3-card > h3 { font-size: 19px; font-weight: 700; }\n.oj3[data-appearance=\"neumorphic\"] .oj3-card:has(.oj3-setting-help-button[aria-expanded=\"true\"]) { position: relative; z-index: 1; }\n\n.oj3[data-appearance=\"neumorphic\"] .oj3-activity-day .oj3-task-card {\n  padding: 12px 2px;\n  margin: 0;\n  background: none;\n  border: 0;\n  border-top: 1px solid var(--oj-border);\n  border-radius: 0;\n  box-shadow: none;\n}\n\n.oj3[data-appearance=\"neumorphic\"] :is(.oj3-tab, .oj3-subtab, .oj3-btn, .oj3-setting-help-button) {\n  color: var(--oj-neu-text);\n  background: var(--oj-bg);\n  border: 1px solid rgb(248 251 255 / 68%);\n  box-shadow: var(--oj-neu-lift);\n  font-weight: 620;\n}\n\n.oj3[data-appearance=\"neumorphic\"] :is(.oj3-tab, .oj3-subtab, .oj3-btn) { border-radius: 999px; }\n.oj3[data-appearance=\"neumorphic\"] :is(.oj3-tab, .oj3-subtab, .oj3-btn):hover:not(:disabled) { background: #edf1f7; }\n.oj3[data-appearance=\"neumorphic\"] :is(.oj3-tab, .oj3-subtab, .oj3-btn):active:not(:disabled) { box-shadow: var(--oj-neu-recess); }\n\n.oj3[data-appearance=\"neumorphic\"] :is(.oj3-tab[aria-selected=\"true\"], .oj3-subtab[aria-selected=\"true\"], .oj3-btn[aria-pressed=\"true\"]) {\n  color: var(--oj-brand);\n  background: var(--oj-neu-well);\n  border-color: var(--oj-neu-accent);\n  box-shadow: var(--oj-neu-recess);\n  font-weight: 750;\n}\n\n.oj3[data-appearance=\"neumorphic\"] .oj3-primary,\n.oj3[data-appearance=\"neumorphic\"] .oj3-primary:hover:not(:disabled) {\n  color: #fff;\n  background: var(--oj-neu-primary);\n  border-color: var(--oj-neu-primary);\n  box-shadow: 3px 5px 9px rgb(65 97 219 / 32%), inset 0 1px 0 rgb(255 255 255 / 30%);\n}\n\n.oj3[data-appearance=\"neumorphic\"] .oj3-field {\n  border: 1px solid var(--oj-neu-edge);\n  border-radius: 13px;\n  background: var(--oj-neu-well);\n  box-shadow: var(--oj-neu-recess);\n}\n\n.oj3[data-appearance=\"neumorphic\"] .oj3-field::placeholder { color: var(--oj-muted); opacity: 1; }\n.oj3[data-appearance=\"neumorphic\"] .oj3-statgrid { gap: 13px; margin-block: 14px; }\n.oj3[data-appearance=\"neumorphic\"] .oj3-stat {\n  background: var(--oj-bg);\n  border-radius: 14px;\n  box-shadow: var(--oj-neu-lift);\n}\n\n.oj3[data-appearance=\"neumorphic\"] .oj3-stat .oj3-value { color: var(--oj-brand); font-weight: 750; }\n.oj3[data-appearance=\"neumorphic\"] :is(.oj3-note, .oj3-task-result, .oj3-recent-source, .oj3-gallery-image) {\n  background: var(--oj-neu-well);\n  border-color: var(--oj-border);\n  border-radius: 12px;\n}\n\n.oj3[data-appearance=\"neumorphic\"] :is(.oj3-setting-help-text, .oj3-gallery-preview) { color: var(--oj-neu-text); background: var(--oj-bg); }\n.oj3[data-appearance=\"neumorphic\"] .oj3-badge { background: #dbe3f0; }\n.oj3[data-appearance=\"neumorphic\"] :is(.oj3-success, .oj3-learning-card .oj3-learning-status[data-status=\"active\"]) { color: #275e50; }\n.oj3[data-appearance=\"neumorphic\"] .oj3-activity-state[data-tone=\"success\"] { color: #275e50; background: #d8e9e5; }\n.oj3[data-appearance=\"neumorphic\"] .oj3-activity-state[data-tone=\"warning\"] { color: #745017; background: #eee5d3; }\n.oj3[data-appearance=\"neumorphic\"] .oj3-error { color: #8e344b; background: #f3e0e8; border-color: currentColor; }\n.oj3[data-appearance=\"neumorphic\"] .oj3-dot { width: 10px; height: 10px; box-shadow: 1px 2px 4px var(--oj-neu-shadow), -1px -1px 3px var(--oj-neu-highlight); }\n.oj3[data-appearance=\"neumorphic\"] .oj3-dot-ready { background: #2f6e5b; }\n.oj3[data-appearance=\"neumorphic\"] .oj3-dot-attention { background: #865f27; }\n.oj3[data-appearance=\"neumorphic\"] .oj3-progress { background: var(--oj-neu-well); box-shadow: var(--oj-neu-recess); }\n.oj3[data-appearance=\"neumorphic\"] .oj3-progress > span { background: var(--oj-neu-accent); }\n\n.oj3[data-appearance=\"neumorphic\"] :is(button, input, textarea, select, summary, a):focus-visible {\n  outline: 2px solid var(--oj-brand);\n  outline-offset: 3px;\n}\n\n@container companion-panel (max-width: 440px) {\n  .oj3[data-appearance=\"neumorphic\"] .oj3-head { min-height: 0; }\n  .oj3[data-appearance=\"neumorphic\"] .oj3-head .oj3-identity { gap: 11px; }\n  .oj3[data-appearance=\"neumorphic\"] .oj3-head .oj3-identity::before { width: 34px; height: 34px; flex-basis: 34px; }\n  .oj3[data-appearance=\"neumorphic\"] .oj3-nav { gap: 6px; }\n  .oj3[data-appearance=\"neumorphic\"] .oj3-card { padding: 16px; }\n}\n\n@media (forced-colors: active) {\n  .oj3[data-appearance=\"neumorphic\"],\n  .oj3[data-appearance=\"neumorphic\"] :is(.oj3-head, .oj3-nav, .oj3-card, .oj3-tab, .oj3-subtab, .oj3-btn, .oj3-field, .oj3-stat, .oj3-note) {\n    color: CanvasText;\n    background: Canvas;\n    border-color: CanvasText;\n    box-shadow: none;\n  }\n\n  .oj3[data-appearance=\"neumorphic\"] .oj3-head .oj3-identity::before { display: none; }\n\n  .oj3[data-appearance=\"neumorphic\"] :is(.oj3-tab[aria-selected=\"true\"], .oj3-subtab[aria-selected=\"true\"], .oj3-btn[aria-pressed=\"true\"], .oj3-primary) {\n    color: HighlightText;\n    background: Highlight;\n    border-color: Highlight;\n    box-shadow: none;\n  }\n\n  .oj3[data-appearance=\"neumorphic\"] :is(button, input, textarea, select, summary, a):focus-visible { outline-color: Highlight; }\n}\n\n.oj3[data-appearance=\"soft-gradient\"] {\n  --oj-soft-page: #f4f1fc;\n  --oj-soft-ink: #403c59;\n  --oj-soft-shade: #eee9f7;\n  --oj-soft-lilac: #bd9ed5;\n  --oj-soft-shadow: 0 24px 64px rgba(97, 80, 150, .12);\n  --oj-border: #dcd4e8;\n  --oj-muted: #66617e;\n  --oj-brand: #6c61af;\n  --oj-bg: #fffeff;\n  color: var(--oj-soft-ink);\n  color-scheme: light;\n  padding: clamp(16px, 3.8cqi, 35px);\n  border-radius: 29px;\n  background:\n    radial-gradient(ellipse 69% 460px at 95% 7%, #d4e7fb, #b8d6ec73 42%, transparent 82%),\n    radial-gradient(ellipse 74% 440px at 2% min(76%, 35rem), #f5ccdf, #fadce9a3 45%, transparent 90%),\n    var(--oj-soft-page);\n}\n\n.oj3[data-appearance=\"soft-gradient\"] .oj3-head {\n  position: relative;\n  isolation: isolate;\n  justify-content: space-between;\n  align-items: flex-start;\n  min-block-size: clamp(138px, 25cqi, 198px);\n  margin-block-end: 19px;\n  padding: clamp(14px, 2.6cqi, 23px) clamp(10px, 3cqi, 26px) 16px;\n}\n.oj3[data-appearance=\"soft-gradient\"] .oj3-identity {\n  align-self: flex-end;\n  padding-block-end: 5px;\n}\n.oj3[data-appearance=\"soft-gradient\"] .oj3-head h2 {\n  font: 500 clamp(33px, 7.6cqi, 62px)/1.03 Georgia, \"Songti SC\", \"Noto Serif CJK SC\", SimSun, serif;\n  letter-spacing: -.055em;\n}\n.oj3[data-appearance=\"soft-gradient\"] .oj3-head::before,\n.oj3[data-appearance=\"soft-gradient\"] .oj3-head::after {\n  content: \"\";\n  position: absolute;\n  z-index: -1;\n  inset-inline-end: clamp(14px, 7cqi, 56px);\n  inset-block-end: clamp(9px, 2.5cqi, 22px);\n  inline-size: clamp(49px, 15cqi, 126px);\n  aspect-ratio: 1;\n  pointer-events: none;\n}\n.oj3[data-appearance=\"soft-gradient\"] .oj3-head::before {\n  transform: translate(7%, 11%) scale(1.12);\n  border-radius: 50%;\n  background: radial-gradient(ellipse at 47% 43%, rgba(144, 128, 178, .34), transparent 68%);\n}\n.oj3[data-appearance=\"soft-gradient\"] .oj3-head::after {\n  transform: rotate(-11deg);\n  border-radius: 50%;\n  background: repeating-conic-gradient(from 4deg, var(--oj-soft-lilac) 0deg 4.5deg, transparent 4.5deg 22.5deg);\n}\n\n.oj3[data-appearance=\"soft-gradient\"] .oj3-nav {\n  gap: 5px;\n  margin-block-end: 21px;\n  padding: 0 0 9px;\n  border: 0;\n  border-block-end: 1px solid var(--oj-border);\n  border-radius: 0;\n  background: transparent;\n}\n.oj3[data-appearance=\"soft-gradient\"] :is(.oj3-tab, .oj3-subtab) {\n  border: 0;\n  border-radius: 999px;\n  color: var(--oj-muted);\n  white-space: normal;\n}\n.oj3[data-appearance=\"soft-gradient\"] :is(.oj3-tab, .oj3-subtab):hover:not(:disabled) {\n  color: var(--oj-soft-ink);\n  background: #e7dfef;\n}\n.oj3[data-appearance=\"soft-gradient\"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true]) {\n  color: #504482;\n  background: #e7e0f3;\n  font-weight: 650;\n}\n\n.oj3[data-appearance=\"soft-gradient\"] .oj3-card {\n  margin-block-end: 18px;\n  padding: clamp(17px, 3.5cqi, 29px);\n  border: 1px solid #e5dced;\n  border-radius: clamp(20px, 4cqi, 26px);\n  background: var(--oj-bg);\n  box-shadow: var(--oj-soft-shadow);\n}\n.oj3[data-appearance=\"soft-gradient\"] .oj3-card > h3 {\n  margin-block-end: 14px;\n  color: var(--oj-soft-ink);\n  font: 500 clamp(18px, 3.4cqi, 23px)/1.22 Georgia, \"Songti SC\", \"Noto Serif CJK SC\", SimSun, serif;\n  letter-spacing: -.025em;\n}\n.oj3[data-appearance=\"soft-gradient\"] :is(.oj3-field, .oj3-btn, .oj3-setting-help-button, .oj3-setting-fold, .oj3-task-result, .oj3-learning-card, .oj3-gallery-item, .oj3-gallery-preview, .oj3-setting-help-text) {\n  color: inherit;\n  background: #f8f5fc;\n  border-color: var(--oj-border);\n}\n.oj3[data-appearance=\"soft-gradient\"] :is(.oj3-btn, .oj3-field:not(textarea)) { border-radius: 999px; }\n.oj3[data-appearance=\"soft-gradient\"] :is(textarea.oj3-field, .oj3-setting-fold, .oj3-task-result, .oj3-learning-card, .oj3-gallery-item, .oj3-setting-help-text) { border-radius: 14px; }\n.oj3[data-appearance=\"soft-gradient\"] .oj3-btn:hover:not(:disabled) { background: #eae3f5; }\n.oj3[data-appearance=\"soft-gradient\"] .oj3-primary {\n  color: #fff;\n  border-color: transparent;\n  background: var(--oj-brand);\n}\n.oj3[data-appearance=\"soft-gradient\"] .oj3-primary:hover:not(:disabled) { background: #5b509c; }\n.oj3[data-appearance=\"soft-gradient\"] :is(.oj3-btn[aria-pressed=true], .oj3-reply-like[aria-pressed=true]) {\n  color: #504482;\n  border-color: #ad9fcc;\n  background: #e9e2f5;\n}\n.oj3[data-appearance=\"soft-gradient\"] :is(.oj3-stat, .oj3-note, .oj3-badge, .oj3-recent-source, .oj3-gallery-image) {\n  background: var(--oj-soft-shade);\n}\n.oj3[data-appearance=\"soft-gradient\"] :is(.oj3-stat, .oj3-note, .oj3-recent-source) { border-radius: 15px; }\n.oj3[data-appearance=\"soft-gradient\"] .oj3-progress { background: #ded6ec; }\n.oj3[data-appearance=\"soft-gradient\"] :is(.oj3-success, .oj3-activity-state[data-tone=success], .oj3-learning-card .oj3-learning-status[data-status=active]) { color: #285d4d; }\n.oj3[data-appearance=\"soft-gradient\"] .oj3-activity-state[data-tone=success] { background: #e3f2eb; }\n.oj3[data-appearance=\"soft-gradient\"] .oj3-activity-state[data-tone=warning] { color: #724e26; background: #f9eee1; }\n.oj3[data-appearance=\"soft-gradient\"] .oj3-error { color: #8d344b; background: #faeaf1; }\n.oj3[data-appearance=\"soft-gradient\"] :is(button, input, textarea, select, summary, a):focus-visible {\n  outline: 2px solid var(--oj-brand);\n  outline-offset: 3px;\n}\n\n@container companion-panel (max-width: 460px) {\n  .oj3[data-appearance=\"soft-gradient\"] .oj3-head {\n    flex-wrap: wrap;\n    min-block-size: 125px;\n    padding-block: 8px 9px;\n    padding-inline-end: 0;\n  }\n  .oj3[data-appearance=\"soft-gradient\"] .oj3-identity {\n    flex-basis: 100%;\n    padding-block-start: 13px;\n    padding-inline-end: 76px;\n  }\n  .oj3[data-appearance=\"soft-gradient\"] .oj3-head::before,\n  .oj3[data-appearance=\"soft-gradient\"] .oj3-head::after { inset-block-end: auto; inset-block-start: 5px; }\n  .oj3[data-appearance=\"soft-gradient\"] .oj3-head-actions { margin-block-start: 4px; }\n  .oj3[data-appearance=\"soft-gradient\"] .oj3-nav { margin-block-end: 16px; }\n}\n\n@media (forced-colors: active) {\n  .oj3[data-appearance=\"soft-gradient\"] :is(.oj3-card, .oj3-btn, .oj3-field, .oj3-tab, .oj3-subtab),\n  .oj3[data-appearance=\"soft-gradient\"] { color: CanvasText; border-color: CanvasText; background: Canvas; box-shadow: none; }\n  .oj3[data-appearance=\"soft-gradient\"] .oj3-head::before,\n  .oj3[data-appearance=\"soft-gradient\"] .oj3-head::after { display: none; }\n  .oj3[data-appearance=\"soft-gradient\"] :is(.oj3-primary, .oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-btn[aria-pressed=true]) {\n    color: HighlightText;\n    background: Highlight;\n    outline: 1px solid Highlight;\n  }\n  .oj3[data-appearance=\"soft-gradient\"] :is(button, input, textarea, select, summary, a):focus-visible { outline: 2px solid Highlight; outline-offset: 3px; }\n}\n\n.oj3[data-appearance=\"swiss\"] {\n  --oj-swiss-paper: #f7f7f5;\n  --oj-swiss-ink: #111;\n  --oj-swiss-red: #ff2b21;\n  --oj-swiss-fill: #ededea;\n  --oj-swiss-index: clamp(14px, 3cqi, 26px);\n  --oj-border: #c9c9c5;\n  --oj-muted: #62625d;\n  --oj-brand: #b4211a;\n  --oj-bg: #fff;\n  position: relative;\n  padding: clamp(14px, 3vw, 29px);\n  padding-inline-start: calc(var(--oj-swiss-index) + 15px);\n  border-inline-start: 8px solid var(--oj-swiss-red);\n  color-scheme: light;\n  color: var(--oj-swiss-ink);\n  background-color: var(--oj-swiss-paper);\n  background-image: linear-gradient(90deg, var(--oj-border), var(--oj-border));\n  background-position: var(--oj-swiss-index) 0;\n  background-size: 1px 100%;\n  background-repeat: no-repeat;\n  font-family: Arial, Helvetica, system-ui, sans-serif;\n}\n.oj3[data-appearance=\"swiss\"] .oj3-head {\n  position: relative;\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  align-items: start;\n  min-block-size: clamp(119px, 22cqi, 174px);\n  margin: 0 0 13px;\n  padding-block: 4px 15px;\n  border-block-end: 1px solid var(--oj-swiss-ink);\n}\n.oj3[data-appearance=\"swiss\"] :is(.oj3-identity, .oj3-head > :first-child) {\n  align-self: end;\n  grid-column: 1;\n  grid-row: 1;\n  min-inline-size: 0;\n}\n.oj3[data-appearance=\"swiss\"] .oj3-head h2 {\n  font-family: \"Arial Black\", Arial, Helvetica, system-ui, sans-serif;\n  font-size: clamp(42px, 10cqi, 84px);\n  font-weight: 900;\n  line-height: .96;\n  letter-spacing: -.07em;\n  text-align: start;\n}\n.oj3[data-appearance=\"swiss\"] .oj3-head-actions {\n  z-index: 1;\n  grid-column: 2;\n  grid-row: 1;\n  align-self: start;\n  align-items: start;\n  justify-content: flex-end;\n}\n.oj3[data-appearance=\"swiss\"] .oj3-head::after {\n  content: \"\";\n  position: absolute;\n  inset-inline-end: clamp(7px, 2cqi, 20px);\n  inset-block-end: 15px;\n  inline-size: clamp(41px, 10cqi, 83px);\n  aspect-ratio: 1;\n  border-radius: 50%;\n  background: var(--oj-swiss-red);\n  pointer-events: none;\n}\n.oj3[data-appearance=\"swiss\"] .oj3-nav {\n  gap: 0;\n  margin: 0 0 23px;\n  padding: 0;\n  border: 0;\n  border-block-end: 1px solid var(--oj-swiss-ink);\n  border-radius: 0;\n  background: transparent;\n}\n.oj3[data-appearance=\"swiss\"] :is(.oj3-tab, .oj3-subtab) {\n  min-block-size: 41px;\n  padding: 8px 10px;\n  border: 0;\n  border-inline-end: 1px solid var(--oj-border);\n  border-radius: 0;\n  color: var(--oj-swiss-ink);\n  background: transparent;\n  font-weight: 700;\n  text-align: start;\n  white-space: normal;\n}\n.oj3[data-appearance=\"swiss\"] .oj3-subnav {\n  gap: 0;\n  padding-block-end: 6px;\n  border-block-end: 1px solid var(--oj-border);\n}\n.oj3[data-appearance=\"swiss\"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true]) {\n  box-shadow: inset 0 -4px 0 var(--oj-swiss-red);\n  color: var(--oj-brand);\n  background: var(--oj-bg);\n}\n.oj3[data-appearance=\"swiss\"] .oj3-card {\n  margin-block-end: 20px;\n  padding: 11px 0 13px;\n  border: 0;\n  border-block-start: 1px solid var(--oj-swiss-ink);\n  border-radius: 0;\n  background: transparent;\n}\n.oj3[data-appearance=\"swiss\"] .oj3-card > h3 {\n  margin-block-end: 13px;\n  font-size: clamp(20px, 4.3cqi, 31px);\n  font-weight: 800;\n  line-height: 1.06;\n  letter-spacing: -.045em;\n}\n.oj3[data-appearance=\"swiss\"] :is(.oj3-field-title, .oj3-module-description h4) { font-weight: 700; }\n.oj3[data-appearance=\"swiss\"] :is(.oj3-field, .oj3-btn, .oj3-setting-fold, .oj3-task-result, .oj3-learning-card, .oj3-gallery-item, .oj3-gallery-preview, .oj3-setting-help-text) {\n  border-radius: 0;\n  border-color: var(--oj-border);\n  color: inherit;\n  background: var(--oj-bg);\n}\n.oj3[data-appearance=\"swiss\"] :is(.oj3-btn, .oj3-subtab, .oj3-tab):hover:not(:disabled) {\n  color: var(--oj-swiss-ink);\n  background: var(--oj-swiss-fill);\n}\n.oj3[data-appearance=\"swiss\"] :is(.oj3-primary, .oj3-primary:hover:not(:disabled)) {\n  border-color: var(--oj-swiss-red);\n  color: var(--oj-swiss-ink);\n  background: var(--oj-swiss-red);\n  font-weight: 700;\n}\n.oj3[data-appearance=\"swiss\"] :is(.oj3-reply-like[aria-pressed=true], .oj3-activity-filters .oj3-btn[aria-pressed=true]) {\n  border-color: var(--oj-brand);\n  color: var(--oj-brand);\n  background: var(--oj-bg);\n}\n.oj3[data-appearance=\"swiss\"] :is(.oj3-note, .oj3-recent-source, .oj3-badge) {\n  border-radius: 0;\n  background: var(--oj-swiss-fill);\n}\n.oj3[data-appearance=\"swiss\"] .oj3-statgrid { gap: 0; border-block: 1px solid var(--oj-border); }\n.oj3[data-appearance=\"swiss\"] .oj3-stat {\n  border-inline-end: 1px solid var(--oj-border);\n  border-radius: 0;\n  background: var(--oj-bg);\n}\n.oj3[data-appearance=\"swiss\"] .oj3-stat .oj3-value {\n  font-size: clamp(13px, calc(164cqi / var(--oj-value-length, 9)), 36px);\n  font-weight: 800;\n  letter-spacing: -.045em;\n}\n.oj3[data-appearance=\"swiss\"] .oj3-badge { border: 1px solid var(--oj-border); }\n.oj3[data-appearance=\"swiss\"] :is(.oj3-success, .oj3-activity-state[data-tone=success], .oj3-learning-card .oj3-learning-status[data-status=active]) { color: var(--oj-swiss-ink); }\n.oj3[data-appearance=\"swiss\"] :is(.oj3-error, .oj3-activity-state[data-tone=warning]) { color: var(--oj-brand); border-color: currentColor; }\n.oj3[data-appearance=\"swiss\"] :is(.oj3-dot-ready, .oj3-dot-attention) { border-radius: 0; background: var(--oj-swiss-ink); }\n.oj3[data-appearance=\"swiss\"] .oj3-dot-attention { background: var(--oj-swiss-red); }\n.oj3[data-appearance=\"swiss\"] :is(button, input, textarea, select, summary, a):focus-visible {\n  outline: 2px solid var(--oj-brand);\n  outline-offset: 3px;\n  z-index: 1;\n}\n@container companion-panel (max-width: 430px) {\n  .oj3[data-appearance=\"swiss\"] .oj3-head { grid-template-columns: minmax(0, 1fr); min-block-size: 117px; }\n  .oj3[data-appearance=\"swiss\"] :is(.oj3-identity, .oj3-head > :first-child) { grid-column: 1; grid-row: 2; }\n  .oj3[data-appearance=\"swiss\"] .oj3-head-actions { grid-column: 1; grid-row: 1; justify-content: flex-start; }\n  .oj3[data-appearance=\"swiss\"] .oj3-head::after { inset-block-end: 13px; inline-size: clamp(30px, 11cqi, 49px); }\n  .oj3[data-appearance=\"swiss\"] .oj3-nav { margin-block-end: 16px; }\n  .oj3[data-appearance=\"swiss\"] .oj3-tab { padding-inline: 6px; }\n}\n@container companion-panel (max-width: 260px) {\n  .oj3[data-appearance=\"swiss\"] .oj3-head h2 { font-size: 34px; }\n  .oj3[data-appearance=\"swiss\"] .oj3-head::after { inline-size: 24px; }\n}\n@media (forced-colors: active) {\n  .oj3[data-appearance=\"swiss\"] { border-color: CanvasText; background: Canvas; }\n  .oj3[data-appearance=\"swiss\"] .oj3-head::after { display: none; }\n  .oj3[data-appearance=\"swiss\"] :is(.oj3-primary, .oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-btn[aria-pressed=true]) {\n    outline: 1px solid Highlight;\n    outline-offset: -1px;\n  }\n  .oj3[data-appearance=\"swiss\"] :is(button, input, textarea, select, summary, a):focus-visible { outline: 2px solid Highlight; outline-offset: 3px; }\n}"
     const get = (value,path) => path.split('.').reduce((row,key)=>row?.[key],value)
     const set = (value,path,child) => {const keys=path.split('.');let row=value;for(const key of keys.slice(0,-1))row=row[key]??=(Object.create(null));row[keys.at(-1)]=child}
     const split = value => String(value).split(/[\n,，]+/).map(row=>row.trim()).filter(Boolean)
@@ -272,10 +301,10 @@ window.__ModuleLoader__.load({
     const stat=(label,value)=>{const text=printable(value);return h('div',{className:'oj3-stat'},hint(label),h('div',{className:'oj3-value',style:{'--oj-value-length':Math.max(8,String(text).length)}},text))}
     const busyTask = task => ['queued','leased','running','pending','submitted'].includes(task?.status)
     const taskState = task => ({queued:'排队中',pending:'排队中',leased:'执行中',running:'执行中',submitted:'已提交',completed:'已完成',done:'已完成',failed:'执行失败',blocked:'受限',cancelled:'已取消',draft:'待确认',unknown:'结果待核对'}[task?.display_status??task?.status]??(task?.status?'状态待确认':'尚无任务'))
-    const taskReason = reason => ({ready:'等待执行',reply_wait:'等待平台回复额度恢复',valley:'等待谷时',peak:'等待谷时',outside_valley:'等待谷时',valley_ending:'本次谷时快结束了，等待下一次机会',budget:'今日自主预算不足',money_budget:'共享费用预算不足，暂停新的模型调用',disabled:'主动活动已关闭',platform_blocked:'平台暂时受限，等待处理',owner_bar_ignored:'已永久忽略此吧来信',quiet_hours:'当前处于安静时段',approval_required:'等待确认发表',completed:'已完成',running:'正在执行',leased:'已领取任务',no_runner:'暂时无法执行'}[reason]??reason??'')
+    const taskReason = reason => ({ready:'等待执行',reply_wait:'等待平台回复额度恢复',valley:'等待谷时',peak:'等待谷时',outside_valley:'等待谷时',valley_ending:'本次谷时快结束了，等待下一次机会',budget:'今日自主预算不足',money_budget:'共享费用预算不足，暂停新的模型调用',disabled:'主动活动已关闭',module_paused:'渠道模块已暂停',platform_blocked:'平台暂时受限，等待处理',owner_bar_ignored:'已永久忽略此吧来信',quiet_hours:'当前处于安静时段',approval_required:'等待确认发表',completed:'已完成',running:'正在执行',leased:'已领取任务',no_runner:'暂时无法执行'}[reason]??reason??'')
     const platformLabel = state => {
       const status=state?.status||state?.login_state
-      const labels={inbox_partial:'部分收件通道受限',inbox_error:'收件检查失败，等待重试',quota_exhausted:'读取额度已用完，收件暂停',ready:'已就绪',verification_stale:'上次登录核验成功，等待刷新核验',unavailable:'暂时不可用',error:'平台状态暂时无法读取',connected:'已连接',connecting:'连接中',disconnected:'未连接',paused:'已暂停',verification_required:'需要手动验证',account_mismatch:'账号与当前绑定不一致',signed_out:state?.credential_configured?'登录待确认':'未登录'}
+      const labels={inbox_partial:'部分收件通道受限',inbox_error:'收件检查失败，等待重试',quota_exhausted:'读取额度已用完，收件暂停',ready:'已就绪',verification_stale:'上次登录核验成功，等待刷新核验',unavailable:'暂时不可用',error:'平台状态暂时无法读取',connected:'已连接',connecting:'连接中',disconnected:'未连接',paused:'已暂停',verification_required:'需要手动验证',account_offline:'QQ 账号已离线',account_mismatch:'账号与当前绑定不一致',signed_out:state?.credential_configured?'登录待确认':'未登录'}
       return labels[status]||state?.message||state?.reason||status||(state?.connected===true?'已连接':state?.connected===false?'未连接':'状态尚未确认')
     }
     function createOperationGate(){const active=new Map();return {busy:key=>active.has(key),run(key,fn){if(active.has(key))return active.get(key);const promise=Promise.resolve().then(fn).finally(()=>active.delete(key));active.set(key,promise);return promise}}}
@@ -301,13 +330,27 @@ window.__ModuleLoader__.load({
       if(!response.ok||data?.ok!==true){const unavailable=[404,501,503].includes(response.status);throw Object.assign(new Error(unavailable?'此功能接口尚未就绪'+(data?.error?'：'+data.error:''):data?.error||data?.message||'操作未完成，未确认保存成功'),{conflict:response.status===409||data?.conflict===true,unavailable})}
       return data
     }
-    async function readSettingsSnapshot(fetcher){
+    async function readPanelData(path,fetcher,timeoutMessage){
       const controller=typeof AbortController==='function'?new AbortController():undefined
       let timer
       try{
-        const deadline=new Promise((_,reject)=>{timer=window.setTimeout(()=>{reject(new Error('读取设置超时，请点刷新重试'));controller?.abort()},12000)})
-        return await Promise.race([apiRequest('/snapshot',undefined,{fetcher,signal:controller?.signal}),deadline])
+        const deadline=new Promise((_,reject)=>{timer=window.setTimeout(()=>{reject(new Error(timeoutMessage));controller?.abort()},12000)})
+        return await Promise.race([apiRequest(path,undefined,{fetcher,signal:controller?.signal}),deadline])
       }finally{window.clearTimeout(timer)}
+    }
+    const readSettingsSnapshot=fetcher=>readPanelData('/snapshot?compact=1',fetcher,'读取设置超时，请点刷新重试')
+    const readActivity=(fetcher,compact)=>readPanelData(compact?'/activity?compact=1':'/activity',fetcher,'读取活动超时，请点刷新重试')
+    function mergeCompactActivity(previous,current){
+      if(!Array.isArray(previous?.tasks)||!Array.isArray(current?.tasks))return current
+      const reports=new Map(previous.tasks.filter(task=>task?.report).map(task=>[task.id,task]))
+      if(!reports.size)return current
+      return {...current,tasks:current.tasks.map(task=>{
+        const old=reports.get(task.id)
+        if(!old||!Number.isSafeInteger(task.updated_at))return task
+        const same=['platform','kind','status','display_status','execution','batch_id','created_at','updated_at']
+          .every(key=>task[key]===old[key])
+        return same?{...task,report:old.report}:task
+      })}
     }
     const useAlive = () => {const ref=React.useRef(true);React.useEffect(()=>{ref.current=true;return()=>{ref.current=false}},[]);return ref}
     function settingValue(value,path){const saved=get(value,path);if(saved!==undefined)return saved;if(value.platform!=='qq'||!path.startsWith('qq.participation.'))return saved;return ({mode:value.qq?.access?.require_mention===false?'all':'mentions',window_ms:600000,max_topics:3,mention_exempt:true,address_names:[],interest_terms:[],learned_interests:true})[path.slice('qq.participation.'.length)]}
@@ -322,26 +365,37 @@ window.__ModuleLoader__.load({
           onKeyDown:event=>{if(event.key==='Escape'&&shown){event.stopPropagation();close()}}},'?'),
         h('span',{id,className:'oj3-setting-help-text',role:'tooltip',hidden:!shown},text))
     }
-    function Field({field,value,onChange,disabled=false}){
+    function Field({field,value,onChange,disabled=false,detail}){
       const id=React.useId?React.useId():'oj3-'+field.path
+      const detailId=detail?id+'-detail':undefined
       const shown=field.type==='qq_owner'?String(value??'').replace(/^private:/,''):['qq_groups','qq_contacts'].includes(field.type)?(Array.isArray(value)?value.map(id=>id.replace(field.type==='qq_groups'?/^group:/:/^private:/,'')).join('\n'):value??''):
         ['list','lines'].includes(field.type)?Array.isArray(value)?value.join('\n'):value??'':field.scale&&typeof value==='number'?value/field.scale:value??''
-      const props={id,className:'oj3-field',disabled,value:shown,onChange:event=>onChange(field.type==='boolean'?event.target.checked:event.target.value),'aria-label':field.label}
+      const props={id,className:'oj3-field',disabled,value:shown,onChange:event=>onChange(field.type==='boolean'?event.target.checked:event.target.value),'aria-label':field.label,'aria-describedby':detailId}
       let control
-      if(field.type==='boolean')control=h('input',{id,type:'checkbox',disabled,checked:!!value,onChange:props.onChange,'aria-label':field.label})
+      if(field.type==='boolean')control=h('input',{id,type:'checkbox',disabled,checked:!!value,onChange:props.onChange,'aria-label':field.label,'aria-describedby':detailId})
       else if(field.type==='choices')control=h('div',{id,className:'oj3-inline',role:'group','aria-label':field.label},field.options.length?field.options.map(([key,label])=>h('label',{key,className:'oj3-inline'},
         h('input',{type:'checkbox',disabled,checked:Array.isArray(value)&&value.includes(key),'aria-label':field.label+'：'+label,onChange:event=>onChange(event.target.checked?[...new Set([...(Array.isArray(value)?value:[]),key])]:(Array.isArray(value)?value:[]).filter(item=>item!==key))}),label)):hint(field.emptyHint))
       else if(field.type==='select')control=h('select',props,field.options.some(([key])=>key==='')?null:h('option',{value:'',disabled:true},'请选择'),field.options.map(([key,label])=>h('option',{key,value:key},label)))
       else if(['list','lines','textarea','qq_groups','qq_contacts'].includes(field.type))control=h('textarea',{...props,rows:field.rows??(field.type==='textarea'?5:3)})
+      else if(field.slider){
+        const unset=shown==='', caption=unset?'未设置':String(shown)
+        const position=unset?Math.round((field.min+field.max)/2):Math.round(Number(shown))
+        control=h('div',{className:'oj3-slider'},
+          h('input',{...props,className:undefined,type:'range',min:field.min,max:field.max,step:1,value:position,'aria-valuetext':caption,
+            onPointerUp:unset?event=>onChange(event.currentTarget.value):undefined,
+            onKeyDown:unset?event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();onChange(event.currentTarget.value)}}:undefined}),
+          h('output',{htmlFor:id,'aria-hidden':true},caption))
+      }
       else control=h('input',{...props,type:field.type==='number'?'number':'text',...(field.type==='number'?{min:field.min??0,max:field.max,step:field.decimal?'any':1}:{}),autoComplete:'off'})
       const labelType=field.type==='choices'?'span':'label'
       return h('div',{'data-setting':field.path,className:'oj3-row oj3-form-row'+(field.type==='boolean'?' oj3-row-toggle':'')},
         h('div',{className:'oj3-field-label'},
           field.hint?h(FieldHelp,{id:id+'-help',label:field.label,text:field.hint}):null,
-          h(labelType,{className:'oj3-label',...(labelType==='label'?{htmlFor:id}:{})},h('span',{className:'oj3-field-title'},field.label))),
+          h(labelType,{className:'oj3-label',...(labelType==='label'?{htmlFor:id}:{})},h('span',{className:'oj3-field-title'},field.label),
+            detail?h('span',{id:detailId,className:'oj3-hint'},detail):null)),
         h('div',{className:'oj3-control'+(field.type==='boolean'?' oj3-control-toggle':'')},control))
     }
-    function DocumentForm({document:doc,spec,title,subtitle,onSaved,fetcher}){
+    function DocumentForm({document:doc,spec,title,subtitle,sectionContent,onSaved,fetcher}){
       const [edits,setEdits]=React.useState({}),[notice,setNotice]=React.useState(null),[busy,setBusy]=React.useState(false)
       const gate=React.useRef(createOperationGate()),alive=useAlive(),base=React.useRef(doc?.revision),latest=React.useRef(doc)
       latest.current=doc
@@ -362,8 +416,8 @@ window.__ModuleLoader__.load({
         catch(error){if(alive.current)setNotice({text:error.message+(error.conflict?'；你的草稿仍保留，请读取最新设置后核对。':''),error:true})}finally{if(alive.current)setBusy(false)}
       }
       const rows=items=>items.map(field=>h(Field,{key:field.path,field:barFields.get(field.path)??field,value:selectedBars.get(field.path)??valueAt(field.path)??field.defaultValue,disabled:busy,onChange:value=>{if(!Object.keys(edits).length)base.current=latest.current.revision;setEdits(old=>({...old,[field.path]:value}))}}))
-      const grouped=(items,sections=[])=>{const byPath=new Map(items.map(field=>[field.path,field])),used=new Set(sections.flatMap(([,paths])=>paths)),rest=items.filter(field=>!used.has(field.path));return h(React.Fragment,null,rows(rest),sections.map(([label,paths])=>{const selected=paths.map(path=>byPath.get(path)).filter(Boolean);return selected.length?h('section',{key:label,className:'oj3-field-group'},h('h4',null,label),rows(selected)):null}))}
-      return card(title,subtitle,notice?note(notice.text,notice.error):null,grouped(spec.common,spec.sections),spec.advanced.length?h('details',{className:'oj3-details'},h('summary',null,'更多设置'),grouped(spec.advanced,spec.more_sections)):null,
+      const grouped=(items,sections=[],extras)=>{const byPath=new Map(items.map(field=>[field.path,field])),used=new Set(sections.flatMap(([,paths])=>paths)),rest=items.filter(field=>!used.has(field.path));return h(React.Fragment,null,rows(rest),sections.map(([label,paths])=>{const selected=paths.map(path=>byPath.get(path)).filter(Boolean),extra=extras?.[label];return selected.length||extra?h('section',{key:label,className:'oj3-field-group'},h('h4',null,label),rows(selected),extra):null}))}
+      return card(title,subtitle,notice?note(notice.text,notice.error):null,grouped(spec.common,spec.sections,sectionContent),spec.advanced.length?h('details',{className:'oj3-details'},h('summary',null,'更多设置'),grouped(spec.advanced,spec.more_sections)):null,
         h('div',{className:'oj3-actions'},button(busy?'保存中…':'保存设置',save,busy||!changed,true),changed?button('刷新设置',async()=>{if(gate.current.busy('operation'))return;setBusy(true);try{await gate.current.run('operation',async()=>{await onSaved?.();if(alive.current){setEdits({});setNotice({text:'已重新读取，原草稿已清除'})}})}catch(error){if(alive.current)setNotice({text:error.message,error:true})}finally{if(alive.current)setBusy(false)}},busy):null,changed?hint('未保存'):null))
     }
     function OwnerInsights({platform='tieba',report=false,fetcher}){
@@ -462,6 +516,7 @@ window.__ModuleLoader__.load({
         {...areas,defaultValue:['samples','habits']}],advanced:[]}
     }
     const PERSONA_TRAIT_LABELS={abstract:'抽象程度',sharp:'锋利程度',gentle:'温和程度',talkative:'话量'}
+    const personaTrait=(key,label)=>slider('traits.'+key,label,0,10,'',{decimal:true})
     function PersonaForm({platform,record,master,onSaved,fetcher,showFollow=true,dialogueStudy=false}){
       const own=record?.own,effective=record?.effective,[draft,setDraft]=React.useState(()=>own?structuredClone(own):null),[busy,setBusy]=React.useState(false),[notice,setNotice]=React.useState(null)
       const [page,setPage]=React.useState('identity'),dirty=React.useRef(false),gate=React.useRef(createOperationGate()),alive=useAlive()
@@ -492,7 +547,7 @@ window.__ModuleLoader__.load({
           if(!follow&&!draft.name?.trim())throw new Error('人格名称不能为空')
           const voice=structuredClone(draft.voice??{}),traits=structuredClone(draft.traits??{})
           for(const key of ['samples','quirks','particles','patterns'])if(voice[key]!==undefined)voice[key]=decodeField(f(key,key,'lines'),voice[key])
-          for(const [key,label] of Object.entries(PERSONA_TRAIT_LABELS))if(traits[key]!==undefined)traits[key]=decodeField(num(key,label,'',{min:0,max:10}),traits[key])
+          for(const [key,label] of Object.entries(PERSONA_TRAIT_LABELS))if(traits[key]!==undefined)traits[key]=decodeField(personaTrait(key,label),traits[key])
           const main_profile_id=follow?(master?.id??draft.main_profile_id??'persona-main'):(draft.main_profile_id??'persona-main')
           const payload={expected_revision:draft.revision,reason:'在原生设置中修改人设',name:draft.name,self_ref:draft.self_ref??'我',owner_address:draft.owner_address??'主人',body_md:draft.body_md??'',traits,voice,follow_main:follow,...(platform!=='main'?{main_profile_id}:{})}
           const result=await apiRequest('/profiles/'+platform,payload,{fetcher});if(alive.current){dirty.current=false;if(result.profile)setDraft(structuredClone(result.profile));setNotice({text:result.message??'人设已保存'});try{await onSaved?.()}catch(error){if(alive.current)setNotice({text:'人设已保存，刷新未完成：'+error.message,error:true})}}
@@ -503,7 +558,8 @@ window.__ModuleLoader__.load({
         try{await gate.current.run('operation',async()=>{const result=await onSaved?.();if(alive.current){const fresh=result?.profiles?.[platform]?.own??own;const hadDraft=dirty.current;dirty.current=false;setDraft(structuredClone(fresh));setNotice({text:hadDraft?'已重新读取人设，未保存的改动已清除。':'已重新读取人设。'})}})}
         catch(error){if(alive.current)setNotice({text:error.message,error:true})}finally{if(alive.current)setBusy(false)}
       }
-      const row=(path,label,type='text',extra={})=>h(Field,{key:path,field:f(path,label,type,'',extra),value:get(shown,path),disabled,onChange:value=>update(path,value)})
+      const renderField=field=>h(Field,{key:field.path,field,value:get(shown,field.path),disabled,onChange:value=>update(field.path,value)})
+      const row=(path,label,type='text',extra={})=>renderField(f(path,label,type,'',extra))
       return card(NAMES[platform],platform==='main'?'用于「欧鲸鲸的家」的普通对话。':null,
         h('div',{className:'oj3-persona-toolbar'},
           h('nav',{className:'oj3-subnav',role:'tablist','aria-label':'当前人设编辑'},pages.map(([id,label])=>h('button',{key:id,type:'button',role:'tab',className:'oj3-subtab','aria-selected':page===id,onClick:()=>setPage(id)},label))),
@@ -514,7 +570,7 @@ window.__ModuleLoader__.load({
           platform!=='main'&&showFollow?h(Field,{field:bool('follow_main','使用主人设','勾选后，此平台的聊天框、自动回复和主动活动都用主人设。取消勾选则都用此平台的独立人设。'),value:follow,disabled:busy,onChange:value=>update('follow_main',value)}):null,
           row('name','名字'),row('self_ref','如何自称'),row('owner_address','怎么称呼主人'),
           h('label',{className:'oj3-label'},'人设正文',h('textarea',{className:'oj3-field oj3-manuscript','aria-label':'人设正文',value:shown.body_md??'',disabled,onChange:event=>update('body_md',event.target.value)})),
-          h('details',null,h('summary',null,'表达偏好'),Object.entries(PERSONA_TRAIT_LABELS).map(([key,label])=>row('traits.'+key,label,'number',{min:0,max:10}))),
+          h('details',null,h('summary',null,'表达偏好'),Object.entries(PERSONA_TRAIT_LABELS).map(([key,label])=>renderField(personaTrait(key,label)))),
           dirty.current&&effective?h('details',null,h('summary',null,'查看已保存的人设正文'),h('div',{className:'oj3-pre'},effective.name+'\n'+(effective.body_md??''))):null),
         h('section',{hidden:page!=='references','aria-label':'文风参考'},
           row('voice.samples','说话参考句','lines',{rows:8,hint:'每行一句。按当前话题借用语气和节奏。'}),
@@ -656,9 +712,10 @@ window.__ModuleLoader__.load({
       const waiting=actions.some(action=>ACTION_PENDING.has(action.status))||(report?.pending_actions??0)>0
       const issue=actions.find(action=>ACTIVITY_ISSUES.has(action.status))
       const hasUnknown=(report?.unknown_actions??0)>0
-      const issues=!!issue||hasUnknown||ACTIVITY_ISSUES.has(state)||Boolean(report?.finish_note&&busyTask(task)===false)
+      const incomingUnresolved=report?.incoming_unresolved===true
+      const issues=incomingUnresolved||!!issue||hasUnknown||ACTIVITY_ISSUES.has(state)||Boolean(report?.finish_note&&busyTask(task)===false)
       const pending=waiting||ACTION_PENDING.has(state)||state==='running'
-      const label=issues&&sent?'部分完成':issue?({unknown:'结果待核对',blocked:'发送受限',failed:'发送失败'})[issue.status]:
+      const label=issues&&sent?'部分完成':incomingUnresolved?'有来信未完成':issue?({unknown:'结果待核对',blocked:'发送受限',failed:'发送失败'})[issue.status]:
         hasUnknown?'结果待核对':
         issues&&report?.finish_note&&!ACTIVITY_ISSUES.has(state)?'处理未完成':
         waiting?(actions.some(action=>action.status==='submitting')?'正在发送':actions.every(action=>action.status==='draft')&&actions.length?'待确认':'待发送'):
@@ -751,6 +808,102 @@ window.__ModuleLoader__.load({
         visible.length>shown?button('显示更多（还有 '+(visible.length-shown)+' 条）',()=>setShown(old=>old+12)):null,
         activity?.total_tasks>tasksOf(activity).length?hint('搜索范围为已加载的最近活动，旧记录可按日查看。'):null)
     }
+
+    const workflowTracePlatforms={'':'全部平台',qq:NAMES.qq,bilibili:NAMES.bilibili,tieba:NAMES.tieba,harness:'主对话'}
+    const workflowTraceSources={incoming:'来信',activity:'自主活动',manual:'手动操作',wake:'计划唤醒',task_result:'任务结果',
+      tool_result:'工具结果',local_turn:'主人来信',public_snapshot:'已读帖文'}
+    const workflowTraceScopes={public:'公开来源',conversation:'会话内来源',owner:'仅主人可见'}
+    const workflowTraceDecisions={read:'只读取',silence:'保持沉默',reply:'回复',refuse:'拒绝请求',act:'执行操作',
+      wake:'安排唤醒',build_tool:'准备工具',use_tool:'使用工具',stop:'停止'}
+    const workflowTraceContinuations={pending:'等待续接',ready:'等待续接',claimed:'准备续接',dispatched:'已提交续接',
+      completed:'续接已投递',failed:'续接失败',dropped:'续接已停止',unknown:'续接结果未知'}
+    const workflowTraceLocalStates={received:'已收到，结束状态待核对',completed:'回合已结束',blocked:'回合受限',
+      aborted:'回合已中止',failed:'回合失败',incomplete:'达到输出上限',unknown:'回合结果待核对'}
+    const workflowTraceDeliveryKinds={'qq.send':'QQ 消息','tieba.reply':'贴吧回复','tieba.post':'贴吧发帖','tieba.message':'贴吧私信',
+      'bilibili.comment':'B 站评论','bilibili.reply':'B 站回复','bilibili.dynamic':'B 站动态','bilibili.share':'B 站分享'}
+    const workflowTraceDeliveryStates={not_started:'发送未开始',draft:'待确认发送',queued:'等待发送',leased:'准备发送',
+      submitting:'正在提交发送',submitted:'已提交 · 等待平台回执',blocked:'发送受限',cancelled:'发送已取消',
+      expired:'发送已过期',unknown:'发送结果未知'}
+    const traceLabel=(labels,key,fallback)=>typeof key==='string'&&Object.hasOwn(labels,key)?labels[key]:fallback
+    const traceTime=value=>typeof value==='number'||typeof value==='string'?dateText(value):''
+    const validTraceCursor=value=>typeof value==='string'&&/^event:[a-f0-9]{64}$/.test(value)
+    function workflowDeliveryState(delivery){
+      if(delivery?.status==='confirmed'){
+        if(delivery.visibility==='public')return '已确认发送 · 平台标记公开可见'
+        if(delivery.visibility==='pending')return '平台已受理 · 公开可见性待核验'
+        return '已确认发送'
+      }
+      return traceLabel(workflowTraceDeliveryStates,delivery?.status,'发送状态待核对')
+    }
+    function WorkflowTraceRow({item}){
+      const decision=item.decision,continuation=item.continuation,deliveries=item.deliveries
+      const localTurn=item.source==='local_turn'?item.local_turn:null
+      const platform=traceLabel(workflowTracePlatforms,item.platform||null,'平台未知')
+      const source=traceLabel(workflowTraceSources,item.source,'来源未知'),scope=traceLabel(workflowTraceScopes,item.scope,'范围未知')
+      const revision=Number.isSafeInteger(decision?.revision)&&decision.revision>0?'版本 '+decision.revision:''
+      const missingDraft=item.reply_draft_missing===true&&['reply','refuse'].includes(decision?.kind)
+      const snapshot=item.source==='public_snapshot'
+      const details=(label,parts)=>h('div',{className:'oj3-inline'},h('strong',null,label),hint(parts.filter(Boolean).join(' · ')))
+      return h('article',{className:'oj3-note oj3-task-card'},
+        h('header',{className:'oj3-inline'},h('h4',null,platform+' · '+source),h('span',{className:'oj3-badge'},scope),hint(traceTime(item.received_at)||'接收时间未知')),
+        snapshot?null:details('决定',[decision?traceLabel(workflowTraceDecisions,decision.kind,'决定待核对'):
+          localTurn?'未记录结构化决定':'尚未作出决定',revision,traceTime(decision?.at)]),
+        localTurn?details('本地回合',[traceLabel(workflowTraceLocalStates,localTurn.status,'回合结果待核对'),
+          localTurn.output_committed===true?'回复已写入本地会话':localTurn.status==='received'?null:'本地可见回复未核验',
+          localTurn.status!=='received'?traceTime(localTurn.at):null]):null,
+        continuation?details('续接',[traceLabel(workflowTraceContinuations,continuation.status,'续接状态待核对'),traceTime(continuation.updated_at),
+          continuation.outcome?traceLabel(workflowTraceLocalStates,continuation.outcome.status,'回合结果待核对'):
+            continuation.status==='completed'?'回合结果待核对':null,traceTime(continuation.outcome?.at),
+          continuation.decision?traceLabel(workflowTraceDecisions,continuation.decision,'续接决定待核对'):null]):null,
+        missingDraft?h('div',{className:'oj3-inline'},h('span',{className:'oj3-badge oj3-activity-state','data-tone':'warning'},'回复稿待核对'),
+          hint('模型回合已结束，尚未找到已核验的待发稿。')):null,
+        Array.isArray(deliveries)&&deliveries.length?h('ul',null,deliveries.map((delivery,index)=>h('li',{key:index},
+          details(traceLabel(workflowTraceDeliveryKinds,delivery?.kind,'发送'),[workflowDeliveryState(delivery),traceTime(delivery?.at)])))):
+          missingDraft||snapshot||item.platform==='harness'?null:details('发送',[Array.isArray(deliveries)?'发送未开始':'发送状态待核对']))
+    }
+    function WorkflowTrace({fetcher}){
+      const [request,setRequest]=React.useState({platform:'',cursor:null})
+      const [result,setResult]=React.useState(null),[loading,setLoading]=React.useState(true),[error,setError]=React.useState('')
+      const latest=React.useRef(request)
+      function load(platform,cursor=null){
+        if(!Object.hasOwn(workflowTracePlatforms,platform))return
+        if(platform!==latest.current.platform)setResult(null)
+        const next={platform,cursor}
+        latest.current=next
+        setLoading(true);setError('');setRequest(next)
+      }
+      React.useEffect(()=>{
+        let active=true
+        const current=()=>active&&latest.current===request
+        const controller=typeof AbortController==='function'?new AbortController():undefined
+        const params=new URLSearchParams({limit:'20'})
+        if(request.platform)params.set('platform',request.platform)
+        if(request.cursor)params.set('cursor',request.cursor)
+        apiRequest('/workflow-trace?'+params,undefined,{fetcher,signal:controller?.signal}).then(data=>{
+          if(!current())return
+          if(!Array.isArray(data.items)||!data.items.every(item=>validTraceCursor(item?.id))||
+            !(data.next_cursor===null||validTraceCursor(data.next_cursor)))throw Error('invalid trace response')
+          setResult(previous=>{
+            const items=new Map((request.cursor?previous?.items??[]:[]).map(item=>[item.id,item]))
+            for(const item of data.items)items.set(item.id,item)
+            return {items:[...items.values()],cursor:data.next_cursor===request.cursor?null:data.next_cursor}
+          })
+        }).catch(error=>{
+          if(current())setError(error.unavailable?'任务追踪暂不可用，可切换平台或刷新重试。':'未能读取任务追踪，可切换平台或刷新重试。')
+        }).finally(()=>{if(current())setLoading(false)})
+        return()=>{active=false;controller?.abort()}
+      },[request,fetcher])
+      return card('任务追踪',null,
+        h('div',{className:'oj3-activity-toolbar'},
+          h('select',{className:'oj3-field','aria-label':'追踪平台',value:request.platform,onChange:event=>load(event.target.value)},
+            Object.entries(workflowTracePlatforms).map(([value,label])=>h('option',{key:value,value},label))),
+          button('刷新追踪',()=>load(request.platform))),
+        error?note(error,true):null,
+        loading?note('正在读取任务追踪…'):null,
+        result?.items.length?h('div',{className:'oj3-stack','aria-busy':loading},result.items.map(item=>h(WorkflowTraceRow,{key:item.id,item}))):
+          result&&!loading&&!error?h('div',{className:'oj3-empty'},'没有符合条件的任务。'):null,
+        result?.cursor?button('加载更早的任务',()=>load(request.platform,result.cursor),loading):null)
+    }
     async function requestManualRound(platform, {readLimit,replyLimit,bar}, fetcher) {
       const limits = {}
       if(String(readLimit).trim())limits.read_per_round=decodeField(num('read_per_round','仅本轮浏览数量','',{min:1,max:30}),readLimit)
@@ -807,6 +960,39 @@ window.__ModuleLoader__.load({
         h('div',{className:'oj3-actions'},button(busy?'正在排队…':occupied?taskState(current):promotable?'现在刷一轮':'刷一轮'+NAMES[platform],run,busy||occupied||!available,true)),
         current?h(TaskProgress,{task:current}):null,roundLimits?hint('本轮：浏览 '+roundLimits.read_per_round+' 条，最多评论 '+roundLimits.reply_per_round+' 条。'):null,!available?note('手动执行接口尚未就绪。'):null,blocked?note('当前限制：'+taskReason(blocked.reason)):null,current?.status==='blocked'?hint(taskReason(current.reason)):null,notice?note(notice.text,notice.error):null)
     }
+    const tiebaInboxReasons={disabled:'自动收件已关闭',module_paused:'渠道已暂停',risk_pause:'平台风险暂停',verification_required:'等候平台验证',
+      authentication_required:'等候登录',account_changed:'账号变更，等待核对',unavailable:'暂不可用',check_failed:'检查失败',read_failed:'读取失败',invalid_response:'平台响应待核对'}
+    const tiebaInboxLane=value=>value&&typeof value.in_flight==='boolean'&&Object.hasOwn(value,'last_poll_at')?value:null
+    const healthCount=value=>Number.isSafeInteger(value)&&value>=0?value:null
+    const healthTime=value=>Number.isSafeInteger(value)&&value>0&&dateText(value)?value:null
+    function TiebaInboxHealth({snapshot}){
+      const platforms=snapshot?.overview?.platforms
+      const platform=Array.isArray(platforms)?platforms.find(row=>row?.platform==='tieba'):platforms?.tieba
+      const replies=tiebaInboxLane(platform?.comment_inbox),mentions=tiebaInboxLane(platform?.mention_inbox)
+      if(!replies&&!mentions)return null
+      const documentId=snapshot.documents?.settings?.value?.platform_document_ids?.tieba??'tieba'
+      const enabled=snapshot.documents?.[documentId]?.value?.tieba?.comment_inbox?.enabled
+      const noteTime=(title,stamp)=>h('div',{className:'oj3-hint'},title+' ',h('time',{dateTime:new Date(stamp).toISOString()},dateText(stamp)))
+      return h('div',{className:'oj3-tieba-inbox-health',role:'group','aria-label':'贴吧自动收件检查'},
+        [[replies,'普通回复'],[mentions,'@ 提及']].map(([lane,label])=>{
+          const checked=healthTime(lane?.checked_at),polledAt=healthTime(lane?.last_poll_at),unresolved=healthCount(lane?.unresolved)
+          const reason=Object.hasOwn(tiebaInboxReasons,lane?.reason)?tiebaInboxReasons[lane.reason]:null
+          let status='暂无状态',tone='neutral'
+          if(lane?.in_flight){status='正在检查';tone='pending'}
+          else if(!platformAvailable(snapshot.modules,'tieba'))status='渠道已暂停'
+          else if(enabled===false)status='自动收件已关闭'
+          else if(lane){
+            if(lane.polled===true){status=unresolved>0?'部分通知待核对':'已检查';tone=unresolved>0?'warning':'success'}
+            else if(reason){status=reason;tone=['disabled','module_paused'].includes(lane.reason)?'neutral':'warning'}
+            else if(lane.polled===false)status='本次未读取'
+            else status=checked||polledAt?'已有检查记录':'尚无检查记录'
+          }
+          const counts=lane?.polled===true?[healthCount(lane.queued)!==null?'入队 '+lane.queued+' 条':null,unresolved>0?'待核对 '+unresolved+' 条':null].filter(Boolean).join(' · '):''
+          return h('div',{key:label,className:'oj3-row'},h('div',{className:'oj3-inline'},h('strong',null,label),
+            h('span',{className:'oj3-badge oj3-activity-state','data-tone':tone},status)),
+            polledAt?noteTime('最近读取',polledAt):null,checked&&checked!==polledAt?noteTime('最近检查',checked):null,hint(counts))
+        }))
+    }
     function InboxActions({snapshot,onActivity,onSaved,fetcher,platform='bilibili'}){
       const [busy,setBusy]=React.useState({}),[notices,setNotices]=React.useState({}),gate=React.useRef(createOperationGate()),alive=useAlive(),available=snapshot?.capabilities?.platform_actions?.[platform]??{}
       async function run(operation){if(gate.current.busy(operation))return;setBusy(old=>({...old,[operation]:true}));setNotices(old=>({...old,[operation]:null}));try{await gate.current.run(operation,async()=>{const result=await apiRequest('/platforms/'+platform+'/'+operation,{}, {fetcher});if(alive.current){setNotices(old=>({...old,[operation]:{text:operation==='check-private'?'待回复 '+(result.observed??0)+' 个对话，新消息 '+(result.queued??0)+' 条。':operation==='reconcile-today'?'今天核对 '+result.today+' 条，新增 '+result.queued+' 条，已回复 '+result.already_replied+' 条，待处理 '+result.pending+' 条，发送待确认 '+result.unknown_write+' 条，未找到 '+result.unresolved+' 条。'+(result.scan_complete?'':'还有内容未查完。'):(result.seeded?'已跳过旧回复。':'新回复：')+(result.queued??0)+' 条，待确认 '+(result.unresolved??0)+' 条。'}}));await onActivity?.();await onSaved?.()}})}catch(error){if(alive.current)setNotices(old=>({...old,[operation]:{text:error.message,error:true}}))}finally{if(alive.current)setBusy(old=>({...old,[operation]:false}))}}
@@ -818,7 +1004,7 @@ window.__ModuleLoader__.load({
       const [qqProvider,setQQProvider]=React.useState(state?.transport?.provider??'onebot')
       React.useEffect(()=>()=>{if(cookie.current)cookie.current.value=''},[])
       const available=snapshot.capabilities?.authentication?.[platform]!==false
-      async function operation(type,groupId){if(gate.current.busy('login'))return;setBusy(true);setNotice(null);try{await gate.current.run('login',async()=>{const result=await apiRequest('/platforms/'+platform+'/login',{operation:type,...(login?.login_id?{login_id:login.login_id}:{}),...(platform==='qq'?{provider:qqProvider}:{}),...(groupId?{group_id:groupId}:{})},{fetcher});if(!['waiting','confirmed','expired','cancelled'].includes(result.status))throw new Error('登录接口未返回有效状态');if(alive.current){setLogin(result);if(result.status==='confirmed'){if(groupId)setNotice({text:'已允许这个群'});await onSaved?.()}}})}catch(error){if(alive.current)setNotice({text:error.message,error:true})}finally{if(alive.current)setBusy(false)}}
+      async function operation(type,groupId){if(gate.current.busy('login'))return;setBusy(true);setNotice(null);try{await gate.current.run('login',async()=>{const result=await apiRequest('/platforms/'+platform+'/login',{operation:type,...(login?.login_id?{login_id:login.login_id}:{}),...(platform==='qq'?{provider:qqProvider}:{}),...(groupId?{group_id:groupId}:{})},{fetcher});if(!['waiting','confirmed','expired','cancelled','check_ended'].includes(result.status))throw new Error('登录接口未返回有效状态');if(alive.current){setLogin(result);if(result.status==='confirmed'){if(groupId)setNotice({text:'已允许这个群'});await onSaved?.()}}})}catch(error){if(alive.current)setNotice({text:error.message,error:true})}finally{if(alive.current)setBusy(false)}}
       React.useEffect(()=>{
         if(platform!=='qq'||login?.status!=='waiting'||!login.login_id||busy||notice?.error)return
         const timer=window.setTimeout(()=>void operation('poll'),1800)
@@ -837,7 +1023,7 @@ window.__ModuleLoader__.load({
       }
       async function resumeTieba(){if(gate.current.busy('login')||!available)return;setBusy(true);setNotice(null);try{await gate.current.run('login',async()=>{const result=await apiRequest('/platforms/tieba/resume',{official_check_completed:true},{fetcher});if(result.resumed!==true||result.old_actions_replayed!==false)throw new Error('官方状态尚未确认恢复');if(alive.current){setNotice({text:'已恢复使用'});await onSaved?.()}})}catch(error){if(alive.current)setNotice({text:error.message,error:true})}finally{if(alive.current)setBusy(false)}}
       async function inspectTieba(){if(gate.current.busy('login'))return;setBusy(true);setNotice(null);try{await gate.current.run('login',async()=>{const result=await apiRequest('/platforms/tieba/inspect-page',{}, {fetcher});if(alive.current){setNotice({text:result.readable?'贴吧网页正常':'贴吧网页暂时打不开',details:'HTTP '+result.http_status+' · 读取到 '+result.thread_count+' 条帖子。'+(result.detail??result.title??''),error:!result.readable});await onSaved?.()}})}catch(error){if(alive.current)setNotice({text:error.message,error:true})}finally{if(alive.current)setBusy(false)}}
-      const connected=state?.authenticated===true||state?.connected===true,attention=['verification_required','account_mismatch','quota_exhausted','paused','inbox_error','inbox_partial'].includes(state?.status??state?.login_state),name=login?.account?.name??state?.account?.name??state?.account?.nickname??'',status=attention?platformLabel(state):connected?(platform==='qq'?'已连接':'已登录'):platformLabel(state)
+      const connected=state?.authenticated===true||state?.connected===true,attention=['verification_required','account_offline','account_mismatch','quota_exhausted','paused','inbox_error','inbox_partial'].includes(state?.status??state?.login_state),name=login?.account?.name??state?.account?.name??state?.account?.nickname??'',status=attention?platformLabel(state):connected?(platform==='qq'?'已连接':'已登录'):platformLabel(state)
       const heading=h('div',{className:'oj3-account-top'},h('div',{className:'oj3-account-status'},h('span',{className:'oj3-dot'+(attention?' oj3-dot-attention':connected?' oj3-dot-ready':''),'aria-hidden':true}),status),name?h('span',{className:'oj3-account-name'},name):null)
       const message=notice?h(React.Fragment,null,note(notice.text,notice.error),notice.details?h('details',{className:'oj3-details'},h('summary',null,'查看详细结果'),h('div',{className:'oj3-pre'},notice.details)):null):null
       if(platform==='qq'){
@@ -848,7 +1034,9 @@ window.__ModuleLoader__.load({
           image?h('img',{src:image,alt:'官方 QQ 机器人绑定二维码',className:'oj3-qr',referrerPolicy:'no-referrer'}):null,
           link?h('a',{href:link,target:'_blank',rel:'noreferrer noopener'},'打开扫码页面'):null,
           napcatPage?h('a',{href:napcatPage,target:'_blank',rel:'noreferrer noopener'},'打开 NapCat 登录页'):null,
-          waiting?note(login.message??'请使用手机 QQ 扫码并确认授权。'):login?.status==='expired'?note('登录已过期，请重新扫码。'):null,
+          waiting?note(login.message??'请使用手机 QQ 扫码并确认授权。'):
+            login?.status==='check_ended'?note(login.message??'本机连接检查已结束。'):
+              login?.status==='expired'?note('登录已过期，请重新扫码。'):null,
           official?h('details',{className:'oj3-details'},h('summary',null,'官方机器人群聊'),
             hint('先把机器人添加到群里，在群内 @机器人，再刷新并允许该群。'),
             button('刷新群聊',()=>onSaved?.(),busy),
@@ -1014,6 +1202,203 @@ window.__ModuleLoader__.load({
             item.thread_id?h('a',{href:'https://tieba.baidu.com/p/'+item.thread_id+(item.post_id?'?pid='+item.post_id+'#'+item.post_id:''),target:'_blank',rel:'noreferrer'},'查看原帖'):null)),
           h('div',{className:'oj3-actions'},['unknown','submitting'].includes(row.sync)?button('核对贴吧状态',()=>edit(row,'recheck'),busy):row.status==='pending'?[button('确认拉黑',()=>edit(row,'approve'),busy,true,{key:'approve'}),button('拒绝',()=>edit(row,'reject'),busy,false,{key:'reject'})]:button('解除拉黑',()=>edit(row,'unblock'),busy)))))
     }
+    const tiebaModerationPath='/tieba/moderation'
+    const moderationModes=[['confirm','需要确认'],['auto','自动处罚']]
+    const moderationStatusLabels={submitting:'已提交 · 等待核对',accepted:'贴吧已受理',rejected:'已驳回或被贴吧拒绝',unknown:'结果待核对'}
+    const moderationForumStatuses={idle:'尚未查找可管理的贴吧',scanning:'正在核验各吧的吧务身份…',ready:'已核验可管理的贴吧',
+      partial:'部分贴吧的身份尚未核验',unavailable:'暂时无法核验吧务身份',login_required:'请先在贴吧设置中绑定账号'}
+    const moderationRoleLabels={bar_owner:'吧主',assistant_moderator:'小吧主',moderator_title_unverified:'吧务身份'}
+    const forumPostId=value=>typeof value==='string'&&/^[1-9]\d{0,29}$/.test(value)
+    const moderationThread=f('thread_id','主题帖 ID','text','填写原帖地址 /p/ 后的数字。',{maxLength:30})
+    const moderationPage=num('page','官方恢复列表页码','留空时使用第 1 页。',{min:1})
+    const moderationPortrait=f('portrait','目标用户主页标识','text','填写以 tb.1. 开头的主页标识。')
+    const moderationTargets={
+      portrait:[moderationPortrait,select('days','封禁天数',[['1','1 天'],['3','3 天'],['10','10 天']]),f('reason','封禁原因','text','',{maxLength:120})],
+      user:[moderationPortrait,f('user_uid','目标用户 UID','text','',{maxLength:30})],
+      thread:[moderationThread],
+      reply:[moderationThread,f('post_id','父楼或普通回复 ID'),f('sub_reply_id','楼中楼 ID（如有）')],
+      deleted_reply:[moderationThread,f('post_id','待恢复回复 ID'),moderationPage],
+      deleted_thread:[moderationThread,moderationPage],
+      hidden_thread:[moderationThread,moderationPage],
+      section:[moderationThread,f('to_tab_id','目标分区 ID'),f('from_tab_id','原分区 ID（如有）')],
+    }
+    function moderationRulesValue(document){
+      if(document===null)return {text:'',thread_id:'',revision:0}
+      if(!Number.isSafeInteger(document?.revision)||!Array.isArray(document.value?.rules))throw Error('未读取到有效的吧规。')
+      return {text:document.value.rules.join('\n'),thread_id:document.value.thread_id??'',revision:document.revision}
+    }
+    function TiebaModerationRules({bar,readOnly,fetcher}){
+      const [draft,setDraft]=React.useState(null),[busy,setBusy]=React.useState(false),[feedback,setFeedback]=React.useState(null),[candidates,setCandidates]=React.useState([])
+      const alive=useAlive(),gate=React.useRef(createOperationGate()),reads=React.useRef(0),path=tiebaModerationPath+'/rules'
+      async function load(signal){
+        if(gate.current.busy('rules'))return
+        const seq=++reads.current,current=()=>alive.current&&!signal?.aborted&&seq===reads.current
+        setBusy(true);setFeedback(null)
+        try{
+          const {document}=await apiRequest(path+'?bar='+encodeURIComponent(bar),undefined,{fetcher,signal})
+          if(current())setDraft(moderationRulesValue(document))
+        }catch(error){if(current())setFeedback({message:error.message,error:true})}
+        finally{if(current())setBusy(false)}
+      }
+      React.useEffect(()=>{
+        const controller=typeof AbortController==='function'?new AbortController():null
+        load(controller?.signal)
+        return()=>controller?.abort()
+      },[bar,fetcher])
+      function update(key,value){setDraft(previous=>({...previous,[key]:value}))}
+      function changeRules(body,onSaved){
+        if(readOnly||busy||!draft||gate.current.busy('rules'))return
+        return gate.current.run('rules',async()=>{
+          setBusy(true);setFeedback(null)
+          try{const result=await apiRequest(path,body,{fetcher});if(alive.current)onSaved(result)}
+          catch(error){if(alive.current)setFeedback({message:error.conflict?'吧规已在别处修改，请刷新后再保存。':error.message,error:true})}
+          finally{if(alive.current)setBusy(false)}
+        })
+      }
+      function fetchRules(thread_id=draft?.thread_id?.trim()){
+        return changeRules({operation:'fetch',bar,...(thread_id?{thread_id}:{})},result=>{
+          setCandidates(Array.isArray(result.candidates)?result.candidates.filter(row=>forumPostId(row?.thread_id)):[])
+          if(result.rules&&forumPostId(result.thread_id)){
+            setDraft(previous=>({...previous,text:result.rules,thread_id:result.thread_id}))
+            setFeedback({message:'已读取「'+result.title+'」，核对后保存。'})
+          }else setFeedback({message:result.message??'未找到可读取的吧规。'})
+        })
+      }
+      function save(){
+        if(!draft)return
+        return changeRules({operation:'save',bar,text:draft.text,thread_id:draft.thread_id.trim(),expected_revision:draft.revision},result=>{
+          setDraft(moderationRulesValue(result.document));setCandidates([]);setFeedback({message:'吧规已保存。'})
+        })
+      }
+      const disabled=readOnly||busy||!draft
+      return foldSettings(bar+'吧的吧规',
+        feedback?note(feedback.message,feedback.error):null,
+        !draft&&busy?hint('正在读取吧规…'):null,
+        h(Field,{field:f('tieba.moderation.rules.thread','吧规帖号（可选）'),value:draft?.thread_id??'',disabled,onChange:value=>update('thread_id',value)}),
+        h('div',{className:'oj3-actions'},button('刷新已保存的吧规',()=>load(),busy),
+          button('从贴吧读取吧规',()=>fetchRules(),disabled),
+          ...candidates.map(row=>button(row.title||'查看吧规帖 '+row.thread_id,()=>fetchRules(row.thread_id),disabled,false,{key:row.thread_id}))),
+        h(Field,{field:f('tieba.moderation.rules.text','吧规（每行一条）','lines','',{rows:6,maxLength:12000}),value:draft?.text??'',disabled,onChange:value=>update('text',value)}),
+        button('保存吧规',save,disabled,true))
+    }
+    function TiebaModerationPanel({fetcher,readOnly=false}){
+      const [state,setState]=React.useState(null),[form,setForm]=React.useState({}),[mode,setMode]=React.useState('')
+      const [preview,setPreview]=React.useState(null),[busy,setBusy]=React.useState(false),[feedback,setFeedback]=React.useState(null)
+      const alive=useAlive(),gate=React.useRef(createOperationGate()),reads=React.useRef(0)
+      async function load(signal){
+        const seq=++reads.current
+        try{
+          const value=await apiRequest(tiebaModerationPath+'?view=platform',undefined,{fetcher,signal})
+          if(alive.current&&seq===reads.current&&!signal?.aborted)setState(value)
+        }catch(error){if(alive.current&&seq===reads.current&&!signal?.aborted)setFeedback({message:error.message,error:true})}
+      }
+      React.useEffect(()=>{
+        const controller=typeof AbortController==='function'?new AbortController():null
+        load(controller?.signal)
+        return()=>controller?.abort()
+      },[fetcher])
+      React.useEffect(()=>{
+        if(state?.discovery_status!=='scanning')return
+        const controller=typeof AbortController==='function'?new AbortController():null
+        let working=false
+        const timer=window.setInterval(async()=>{
+          if(working||gate.current.busy('moderation'))return
+          working=true
+          try{await load(controller?.signal)}finally{working=false}
+        },3000)
+        return()=>{window.clearInterval(timer);controller?.abort()}
+      },[state?.discovery_status,fetcher])
+      const available=state?.available===true,canChange=available&&!readOnly&&state.discovery_status!=='login_required'
+      const disabled=busy||!canChange,bar=(form.bar??'').trim()
+      const forums=(Array.isArray(state?.forums)?state.forums:[]).filter(item=>typeof item?.bar==='string'&&item.bar)
+      const operations=(Array.isArray(state?.operations)?state.operations:[]).filter(op=>typeof op?.operation==='string'&&Object.hasOwn(moderationTargets,op.target_kind))
+      const selected=operations.find(op=>op.operation===form.operation),fields=selected?moderationTargets[selected.target_kind]:[]
+      const actions=(Array.isArray(state?.actions)?state.actions:[]).filter(row=>row?.target)
+      const waiting=actions.filter(row=>row.status==='prepared'&&row.assessment)
+      const recent=actions.filter(row=>row.status!=='prepared')
+      function update(key,value){setPreview(null);setForm(previous=>({...previous,[key]:value}))}
+      function change(path,body,onResult){
+        if(!canChange||gate.current.busy('moderation'))return
+        return gate.current.run('moderation',async()=>{
+          ++reads.current;setBusy(true);setFeedback(null)
+          try{const result=await apiRequest(tiebaModerationPath+path,body,{fetcher});if(alive.current)await onResult(result)}
+          catch(error){if(alive.current)setFeedback({message:error.message,error:true})}
+          finally{if(alive.current)setBusy(false)}
+        })
+      }
+      function discover(){
+        return change('/forums',{refresh:true},result=>setState(previous=>({...previous,forums:result.forums,
+          discovery_status:result.discovery_status})))
+      }
+      function saveMode(){
+        if(!moderationModes.some(([value])=>value===mode)||mode===state?.mode)return
+        return change('/mode',{mode},result=>{
+          setState(previous=>({...previous,mode:result.mode}));setMode('');setFeedback({message:'处罚模式已保存。'})
+        })
+      }
+      function checkTarget(){
+        if(!selected||!bar)return
+        const body={operation:selected.operation,bar}
+        for(const field of fields){
+          const value=String(form[field.path]??'').trim()
+          if(value)body[field.path]=['days','page'].includes(field.path)?Number(value):value
+        }
+        return change('/preview',body,result=>setPreview(result.action))
+      }
+      function review(item,confirm){
+        if(!item?.id||!Number.isSafeInteger(item.revision))return
+        return change(confirm?'/execute':'/reject',{id:item.id,expected_revision:item.revision,...(confirm?{confirmed:true}:{})},async result=>{
+          setPreview(null)
+          const value=result.action?.value,status=value?.status
+          setFeedback({message:value?.detail??moderationStatusLabels[status]??'请求结果待核对。',error:confirm&&status!=='accepted'})
+          await load()
+        })
+      }
+      function renderTarget(target){
+        const coordinates=[target.thread_id,target.post_id,target.sub_reply_id,target.user_uid].filter(Boolean)
+        return h('div',null,h('strong',null,target.label+' · '+target.bar+'吧'),
+          hint([target.target_label,...coordinates].filter(Boolean).join(' · ')),
+          target.days?hint(target.days+' 天 · '+(target.reason??'')):null)
+      }
+      function sourceLink(assessment){
+        const {thread_id,source_message_id}=assessment
+        return forumPostId(thread_id)&&forumPostId(source_message_id)?
+          h('a',{href:'https://tieba.baidu.com/p/'+thread_id+'?pid='+source_message_id+'#'+source_message_id,target:'_blank',rel:'noopener noreferrer'},'查看原话'):null
+      }
+      const target=preview?.value?.target
+      return h(React.Fragment,null,
+        card('吧务管理',null,feedback?note(feedback.message,feedback.error):null,
+          readOnly?hint('当前实例只能查看记录。'):null,
+          !state&&!feedback?hint('正在读取吧务设置…'):state&&!available?hint('吧务服务暂不可用。'):null,
+          state?hint(moderationForumStatuses[state.discovery_status]):null,
+          h('div',{className:'oj3-actions'},button('刷新吧务状态',()=>{setFeedback(null);load()},busy),
+            available?button('查找可管理的贴吧',discover,disabled||state.discovery_status==='scanning'):null),
+          available?h(React.Fragment,null,
+            h(Field,{field:select('tieba.moderation.mode','处罚模式',moderationModes),value:mode||state.mode,disabled,onChange:setMode}),
+            button('保存处罚模式',saveMode,disabled||!mode||mode===state.mode,true),
+            forums.length?h(Field,{field:select('tieba.moderation.forum','可管理的贴吧',[['','手动填写吧名'],
+              ...forums.map(item=>[item.bar,item.bar+'吧'+(moderationRoleLabels[item.role]?' · '+moderationRoleLabels[item.role]:'')])]),
+              value:forums.some(item=>item.bar===bar)?bar:'',disabled:busy,onChange:value=>update('bar',value)}):null,
+            h(Field,{field:f('tieba.moderation.bar','吧名'),value:form.bar??'',disabled:busy||state.discovery_status==='login_required',onChange:value=>update('bar',value)}),
+            bar?h(TiebaModerationRules,{key:bar,bar,readOnly:disabled,fetcher}):null):null),
+        available?card('手动操作','核对目标后确认。提交结果以贴吧回执为准。',
+          h(Field,{field:select('tieba.moderation.operation','操作',operations.map(op=>[op.operation,op.label])),
+            value:form.operation??'',disabled,onChange:value=>{setPreview(null);setForm(previous=>({bar:previous.bar,operation:value}))}}),
+          ...fields.map(field=>h(Field,{key:field.path,field:{...field,path:'tieba.moderation.'+field.path},
+            value:form[field.path]??'',disabled,onChange:value=>update(field.path,value)})),
+          h('div',{className:'oj3-actions'},button('核对目标',checkTarget,disabled||!bar||!selected),
+            bar?h('a',{href:'https://tieba.baidu.com/bawu2/platform/index?word='+encodeURIComponent(bar),target:'_blank',rel:'noopener noreferrer'},'打开官方吧务后台'):null),
+          target?h('div',{className:'oj3-task-result'},renderTarget(target),
+            h('div',{className:'oj3-actions'},button('确认'+target.label,()=>review(preview,true),disabled,true),button('取消',()=>setPreview(null),busy))):null):null,
+        waiting.length?card('待确认处罚',null,...waiting.map(item=>h('details',{key:item.id,className:'oj3-details',open:true},
+          h('summary',null,item.target.bar+'吧 · '+item.target.label),renderTarget(item.target),
+          h('p',null,item.assessment.reason),hint('吧规第 '+item.assessment.rule_number+' 条 · '+item.assessment.rule),
+          h('blockquote',{className:'oj3-reply-text'},item.assessment.quote),sourceLink(item.assessment),
+          h('div',{className:'oj3-actions'},button('确认'+item.target.label,()=>review(item,true),disabled,true),
+            button('驳回',()=>review(item,false),disabled))))):null,
+        recent.length?foldSettings('最近吧务操作',...recent.map(item=>h('div',{key:item.id,className:'oj3-task-result'},
+          renderTarget(item.target),hint(moderationStatusLabels[item.status]??'状态待核对'),item.detail?hint(item.detail):null))):null)
+    }
     function TiebaAtmosphere({snapshot,fetcher}){
       const [items,setItems]=React.useState(null),[detail,setDetail]=React.useState(null),[busy,setBusy]=React.useState(false),[error,setError]=React.useState(''),alive=useAlive(),seq=React.useRef(0),available=snapshot.capabilities?.platform_actions?.tieba?.atmosphere===true
       async function load(bar){const current=++seq.current;setBusy(true);setError('');try{const value=await apiRequest('/tieba/atmosphere'+(bar?'?bar='+encodeURIComponent(bar):''),undefined,{fetcher});if(alive.current&&current===seq.current){if(bar)setDetail(value);else{if(!Array.isArray(value.items))throw Error('吧内参考尚未返回有效列表');setItems(value.items);setDetail(null)}}}catch(error){if(alive.current&&current===seq.current)setError(error.message)}finally{if(alive.current&&current===seq.current)setBusy(false)}}
@@ -1099,11 +1484,72 @@ window.__ModuleLoader__.load({
         h('div',{className:'oj3-statgrid'},showPrimary?stat('压力',value(values.stress)):null,showPrimary?stat('精力',value(values.energy)):null,stat('愉悦',value(values.reward)),stat('无聊',value(values.boredom)),stat('熬夜疲劳',value(state.sleep_debt)),stat('当前精力上限',value(state.energy_ceiling))),
         history.length?h('details',{className:'oj3-details'},h('summary',null,'最近变化'),entries):hint('还没有活动变化记录。'))
     }
+    const updateStates={
+      ready:'',unavailable:'当前无法一键更新。',installing:'正在安装更新…',restart_required:'新版已安装，退出并重新打开 DSH 后生效。',
+      unconfirmed:'安装结果尚未确认，请核对更新状态。',failed:'更新未完成。',
+    }
     function UpdateCheck({snapshot,fetcher}){
-      const status=snapshot.updates,[result,setResult]=React.useState(status?.last_result??null),[busy,setBusy]=React.useState(false),[error,setError]=React.useState(''),alive=useAlive()
-      async function check(){if(busy)return;setBusy(true);setError('');try{const value=await apiRequest('/updates/check',{}, {fetcher});if(alive.current)setResult(value)}catch(error){if(alive.current){setError(error.message);setResult(null)}}finally{if(alive.current)setBusy(false)}}
+      const updates=snapshot.updates,canInstall=snapshot.capabilities?.update_install===true
+      const [result,setResult]=React.useState(updates?.last_result??null),[installation,setInstallation]=React.useState(null)
+      const [busy,setBusy]=React.useState(''),[error,setError]=React.useState(''),[statusChecked,setStatusChecked]=React.useState(false)
+      const gate=React.useRef(createOperationGate()),alive=useAlive()
+
+      function perform(action,body){
+        if(gate.current.busy('updates'))return
+        return gate.current.run('updates',async()=>{
+          setBusy(action);setError('')
+          try{
+            const value=await apiRequest(action==='check'?'/updates/check':'/updates/install',body,{fetcher})
+            if(!alive.current)return
+            if(action==='check')setResult(value)
+            else{
+              if(!Object.hasOwn(updateStates,value.status))throw Error('更新状态未能核对。')
+              setInstallation(value)
+              setStatusChecked(true)
+            }
+          }catch(error){
+            if(!alive.current)return
+            if(action==='check')setResult(null)
+            else{
+              setInstallation(previous=>{
+                const known=previous??updates?.installation
+                if(action==='status'&&known?.status==='restart_required')return known
+                return {status:'unconfirmed',target_version:body?.expected_version??known?.target_version}
+              })
+              setStatusChecked(false)
+            }
+            setError(error.message)
+          }finally{if(alive.current)setBusy('')}
+        })
+      }
+
+      React.useEffect(()=>{if(canInstall)void perform('status')},[canInstall,updates?.current_version,updates?.installation])
+      const state=installation??updates?.installation,phase=state?.status,version=state?.current_version??updates?.current_version
+      const available=result?.status==='available'&&result.latest_version!==version,download=available&&result.download_url
+      const verified=canInstall&&available&&result.installable===true&&!!download
+      const canOffer=verified&&['ready','failed'].includes(phase)
+      const mustReconcile=canInstall&&['installing','unconfirmed'].includes(phase)
       const labels={available:'发现新版本',current:'已是最新版本',local_ahead:'本机版本较新',unreleased:'GitHub 暂无正式发布版本'}
-      return card('插件更新',null,h('div',{className:'oj3-inline'},hint('当前版本 '+(status?.current_version??'—')),button(busy?'检查中…':'检查更新',check,busy||snapshot.capabilities?.update_check!==true)),error?note(error,true):null,result?h('div',null,note((labels[result.status]??'检查完成')+(result.latest_version?' · GitHub '+result.latest_version:'')),hint('检查时间：'+dateText(result.checked_at)),h('div',{className:'oj3-actions'},result.status==='available'&&result.download_url?h('a',{href:result.download_url,target:'_blank',rel:'noreferrer'},'下载安装包'):null,h('a',{href:result.release_url,target:'_blank',rel:'noreferrer'},'查看 GitHub 发布'))):null)
+      const releaseStatus=result?.status==='available'&&!available?'current':result?.status
+      const installMessage=busy==='install'?updateStates.installing:phase==='restart_required'&&state.target_version
+        ?'新版 '+state.target_version+' 已安装，退出并重新打开 DSH 后生效。':state?.message||updateStates[phase]
+      const showManual=download&&(!verified||phase==='unavailable')
+      const channel=(label,url)=>url?h('a',{href:url,target:'_blank',rel:'noopener noreferrer'},label):null
+      return card('插件更新',null,
+        h('div',{className:'oj3-inline'},hint('当前版本 '+(version??'—')),
+          button(busy==='check'?'检查中…':'检查更新',()=>perform('check',{}),!!busy||snapshot.capabilities?.update_check!==true)),
+        error?note(error,true):null,
+        installMessage?note(installMessage,phase==='failed'):null,
+        result?h('div',null,note((labels[releaseStatus]??'检查完成')+(result.latest_version?' · GitHub '+result.latest_version:'')),
+          hint(result.checked_at?'检查时间：'+dateText(result.checked_at):null)):null,
+        h('div',{className:'oj3-actions'},
+          canOffer||busy==='install'?button(busy==='install'?'正在安装…':'立即更新',()=>{
+            if(canOffer&&statusChecked)return perform('install',{expected_version:result.latest_version})
+          },!!busy||!statusChecked,true):null,
+          mustReconcile?button(busy==='status'?'核对中…':'核对更新状态',()=>perform('status'),!!busy):null,
+          download?channel('下载安装包',download):null,
+          channel('查看 GitHub 发布',result?.release_url)),
+        showManual?hint('可在 DSH「插件 → 添加插件」粘贴安装包链接，升级当前插件。'):null)
     }
     function SchoolPanel({fetcher}){
       const [school,setSchool]=React.useState(null),[draft,setDraft]=React.useState({}),[busy,setBusy]=React.useState(''),[error,setError]=React.useState(''),alive=useAlive()
@@ -1167,22 +1613,24 @@ window.__ModuleLoader__.load({
         foldSettings('详细设置',moodForm,hormoneForm))
     }
     function Overview({snapshot,activity,onOpenPlatform,onNavigate}){
-      const budget=snapshot.overview?.budget??{},mood=moodSnapshot(snapshot),used=budget.known_tokens??budget.tokens??budget.used??budget.used_tokens
-      return h(React.Fragment,null,
-        card('常用入口',null,h('div',{className:'oj3-quick-links'},
-          button('查看最近活动',()=>onNavigate('activity','queue')),button('设置平台',()=>onNavigate('platforms','tieba')),
-          button('找记忆',()=>onNavigate('memory','search')),button('打开托儿所',()=>onNavigate('activity','school')))),
-        card('今天',null,h('div',{className:'oj3-statgrid'},
+      const budget=activity?.budget??snapshot.overview?.budget??{},mood=moodSnapshot(snapshot),used=budget.known_tokens??budget.tokens??budget.used??budget.used_tokens
+      const availablePlatforms=['bilibili','tieba','qq'].filter(platform=>platformAvailable(snapshot.modules,platform))
+      return h('div',{className:'oj3-overview-grid'},
+        h('div',{className:'oj3-overview-quick'},card('常用入口',null,h('div',{className:'oj3-quick-links'},
+          button('查看最近活动',()=>onNavigate('activity','queue')),
+          button('设置平台',()=>availablePlatforms.length?onOpenPlatform(availablePlatforms.includes('tieba')?'tieba':availablePlatforms[0]):onNavigate('modules','catalog')),
+          button('找记忆',()=>onNavigate('memory','search')),button('打开托儿所',()=>onNavigate('activity','school'))))),
+        h('div',{className:'oj3-overview-today'},card('今天',null,h('div',{className:'oj3-statgrid'},
           stat('已用 Token',used),stat('主动活动次数',budget.autonomous_wakes),stat('心情',mood.enabled?stateNumber(mood.value??mood.mood):'已关闭')),
-          h('div',{className:'oj3-quick-links'},button('查看用量',()=>onNavigate('activity','budget')),button('心情与状态',()=>onNavigate('persona','state')))),
-        card('平台连接',null,h('div',{className:'oj3-status-list'},['bilibili','tieba','qq'].map(platform=>{
+          h('div',{className:'oj3-quick-links'},button('查看用量',()=>onNavigate('activity','budget')),button('心情与状态',()=>onNavigate('persona','state'))))),
+        availablePlatforms.length?h('div',{className:'oj3-overview-connections'},card('平台连接',null,h('div',{className:'oj3-status-list'},availablePlatforms.map(platform=>{
           const state=Array.isArray(snapshot.overview?.platforms)?snapshot.overview.platforms.find(row=>row.platform===platform):snapshot.overview?.platforms?.[platform]
           return h('div',{key:platform,className:'oj3-row oj3-platform-row'},h('strong',null,NAMES[platform]),
             h('div',{className:'oj3-platform-state'},platformLabel(state)),button('设置',()=>onOpenPlatform(platform)))
-        })),h('details',{className:'oj3-details'},h('summary',null,'运行详情'),['bilibili','tieba','qq'].map(platform=>{
+        })),h('details',{className:'oj3-details'},h('summary',null,'运行详情'),availablePlatforms.map(platform=>{
           const lane=activity?.concurrency?.platforms?.[platform]
           return lane?hint(NAMES[platform]+'：处理 '+lane.models+' / '+activity.concurrency.model_limit_per_platform+'，发送 '+lane.publications+' / '+activity.concurrency.publication_limit_per_platform):null
-        }))))
+        })))):null)
     }
     const galleryAssetId=id=>typeof id==='string'&&/^asset:[a-f0-9]{64}$/.test(id)
     const galleryRaster=src=>typeof src==='string'&&src.length<=6*1024*1024&&/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/.test(src)
@@ -1264,23 +1712,380 @@ window.__ModuleLoader__.load({
         preview?h(GalleryPreview,{...preview,onClose:()=>setPreview(null)}):null)
     }
 
-    function Panel({initialSnapshot=null,fetcher,initialSection='overview',initialPage}={}){
+    const moduleStatus={enabled:['已启用','success'],disabled:['未启用','neutral'],not_installed:['未安装','neutral'],unavailable:['状态未确认','warning']}
+    const moduleOperations={not_installed:[['install','安装']],disabled:[['enable','启用'],['uninstall','卸载']],enabled:[['disable','停用']]}
+    const isManagedModule=row=>row?.kind==='managed'&&Number.isSafeInteger(row.revision)&&row.revision>=0&&Object.hasOwn(moduleStatus,row.status)
+    const moduleRow=(modules,id)=>Array.isArray(modules)?modules.find(row=>row?.id===id):undefined
+    const installedModule=row=>isManagedModule(row)&&['enabled','disabled'].includes(row.status)&&row.installed!==false
+    const enabledModule=row=>installedModule(row)&&row.status==='enabled'&&row.enabled!==false
+    const nestedTiebaModeration=row=>row?.id==='tieba_moderation'&&row.parent_id==='tieba'&&isManagedModule(row)
+    function platformAvailable(modules,id){
+      const row=moduleRow(modules,id)
+      return row?.kind!=='managed'||enabledModule(row)
+    }
+    function mergeModuleRows(previous,next){
+      if(!Array.isArray(next))return previous
+      return next.map(row=>{
+        const current=moduleRow(previous,row?.id)
+        return isManagedModule(current)&&isManagedModule(row)&&current.revision>row.revision?current:row
+      })
+    }
+    const pluginReleaseUrl=/^https:\/\/github\.com\/[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+\/releases\/latest$/
+    const pluginPackageName=/^[a-z0-9][a-z0-9._-]*$/
+    const workflowSwitches=[['enabled','工作流总开关'],['qq','QQ 来信'],['bilibili','B站来信'],['tieba','贴吧来信'],['activity','自主活动']]
+    const validWorkflowControl=value=>Number.isSafeInteger(value?.revision)&&value.revision>=0&&
+      typeof value.enabled==='boolean'&&typeof value.active==='boolean'
+    function WorkflowControls({control,modules,fetcher,onControlSaved,onRefresh}){
+      const [busy,setBusy]=React.useState(false),[notice,setNotice]=React.useState(null)
+      const alive=useAlive(),gate=React.useRef(createOperationGate())
+      function save(key,enabled){
+        if(control.editable!==true||!onControlSaved||typeof enabled!=='boolean'||gate.current.busy('workflow'))return
+        return gate.current.run('workflow',async()=>{
+          setBusy(true);setNotice(null)
+          try{
+            const response=await apiRequest('/workflow-controls',{expected_revision:control.revision,key,enabled},{fetcher})
+            const value=response.workflow_control
+            if(!validWorkflowControl(value)||value.revision<control.revision)throw Error('未能核对保存后的工作流状态，请刷新。')
+            onControlSaved(value)
+            if(alive.current)setNotice({message:'已保存工作流设置'})
+          }catch(error){
+            if(!alive.current)return
+            if(error.conflict){
+              try{
+                const latest=await onRefresh?.()
+                if(!validWorkflowControl(latest?.workflow_control))throw Error('未读取到工作流设置')
+                if(alive.current)setNotice({message:'工作流设置已在别处修改，已刷新，请重新选择。',error:true})
+              }catch{
+                if(alive.current)setNotice({message:'工作流设置已在别处修改，请刷新后重试。',error:true})
+              }
+            }else setNotice({message:error.message,error:true})
+          }finally{if(alive.current)setBusy(false)}
+        })
+      }
+      const controls=workflowSwitches.flatMap(([key,label])=>{
+        const state=key==='enabled'?control:control.channels?.[key]
+        if(typeof state?.enabled!=='boolean'||typeof state.active!=='boolean')return []
+        const blocked=!platformAvailable(modules,key)
+        const range=key==='tieba'?({all:'全帖',fixed:'指定帖'})[state.scope]:null
+        const since=key!=='enabled'&&(typeof state.since==='string'||Number.isSafeInteger(state.since)&&state.since>0)?dateText(state.since):''
+        const detail=['配置'+(state.enabled?'已开启':'已关闭'),blocked?'请先启用对应渠道模块':state.active?'当前已生效':'当前未生效',
+          range?'范围：'+range:null,since?'接管起点：'+since:null].filter(Boolean).join(' · ')
+        return [h(Field,{key,field:bool('workflow_control.'+key,label),value:state.enabled,detail,
+          disabled:blocked||busy||control.editable!==true||!onControlSaved,onChange:blocked?undefined:value=>save(key,value)})]
+      })
+      const reminder=control.origin_reminder
+      const reminderStatus=reminder?.configured?(reminder.source==='startup'?'已从启动配置绑定':'已绑定本机私有会话'):'未绑定'
+      return card('工作流设置','总开关开启时记录主对话中主人回合的时间和状态。渠道开关只接管启用后进入的新任务，沿用原权限、暂停和限额。总开关关闭时，已接管的待发任务暂停提交，重新启用后仍须通过原校验。',
+        typeof control.compare_available==='boolean'?hint(control.compare_available?'公开帖文比较已获宿主授权。':'公开帖文比较等待宿主授权。'):null,
+        control.editable!==true?hint('当前实例只能查看工作流状态。'):null,
+        busy?note('正在保存工作流设置…'):notice?note(notice.message,notice.error):null,
+        controls,
+        typeof reminder?.configured==='boolean'?card('延期提醒会话',reminderStatus+(reminder.configured&&!reminder.active?' · 工作流暂停时不会恢复原任务':''),
+          hint('在你想接收提醒的「欧鲸鲸的家」私有会话，直接发送「将当前会话设为延期提醒会话」。换绑或清除后，旧提醒记录仍可查，旧绑定不会恢复渠道任务。'),
+          reminder.configured?button('清除提醒会话',()=>save('origin_reminder',false),busy||control.editable!==true||!onControlSaved):null):null)
+    }
+    const mcpToolScopes={tieba:'贴吧',bilibili:'B 站',qq:'QQ',general:'通用'}
+    const mcpToolStatuses={
+      pending:['待授权','pending'],approved:['已批准','success'],denied:['未获授权','neutral'],revoked:['已撤销','neutral'],
+      expired:['已过期','neutral'],stale:['原任务已失效','warning'],
+    }
+    function moduleDisclosure(label,open,controls,toggle){
+      return button(h('span',{className:'oj3-module-disclosure-icon','aria-hidden':true}),toggle,false,false,{
+        className:'oj3-btn oj3-module-disclosure','aria-label':(open?'收起':'展开')+label,'aria-expanded':open,'aria-controls':controls,
+      })
+    }
+    function ModuleMcpTools({scope,tools}){
+      const [open,setOpen]=React.useState(false)
+      const label=mcpToolScopes[scope],id=React.useId?React.useId():'oj3-mcp-tools-'+scope
+      return h('li',{className:'oj3-row oj3-module-row oj3-module-tools'},
+        h('div',{className:'oj3-module-summary'},h('div',{className:'oj3-module-description'},h('h4',null,'自建 MCP'))),
+        moduleDisclosure(label+'自建 MCP',open,id,()=>setOpen(value=>!value)),
+        h('ul',{id,className:'oj3-module-list oj3-module-children','aria-label':label+'自建 MCP',hidden:!open},
+          open?(tools.length?tools.map(tool=>{
+            const verified=tool.verified===true,staged=tool.status==='pending'&&!verified
+            const approvals=tool.approval_route==='native_activity'&&tool.status==='pending'&&verified&&/^artifact:[a-f0-9]{64}$/.test(tool.id)
+            const [status,tone]=staged?['尚未通过验证','neutral']:
+              Object.hasOwn(mcpToolStatuses,tool.status)?mcpToolStatuses[tool.status]:['状态待核对','warning']
+            const fixtures=verified&&Number.isSafeInteger(tool.fixtures)&&tool.fixtures>0?' · '+tool.fixtures+' 个样例':''
+            const created=dateText(tool.created_at),expires=dateText(tool.expires_at)
+            return h('li',{key:tool.id,className:'oj3-row oj3-module-row'},
+              h('div',{className:'oj3-module-description'},h('strong',null,tool.name),
+                hint([label,typeof tool.description==='string'?tool.description:null].filter(Boolean).join(' · ')),
+                hint([created?'创建 '+created:null,expires?'到期 '+expires:null].filter(Boolean).join(' · ')),
+                approvals?hint(h(React.Fragment,null,'请在已绑定的延期提醒会话发送其中一条指令。',
+                  h('br'),h('code',null,'允许启用工具 '+tool.id),h('br'),h('code',null,'拒绝启用工具 '+tool.id))):null),
+              h('div',{className:'oj3-inline oj3-module-actions'},
+                staged?null:h('span',{className:'oj3-badge oj3-activity-state','data-tone':verified?'success':'neutral'},
+                  (verified?'已通过验证':'尚未通过验证')+fixtures),
+                h('span',{className:'oj3-badge oj3-activity-state','data-tone':tone},status)))
+          }):h('li',{className:'oj3-hint'},'暂无自建 MCP。')):null))
+    }
+    function ModuleCenter({modules,onNavigate,pluginNavigation,closeSettings,workflowControl,workflowTools,fetcher,onControlSaved,onModulesSaved,onRefresh}){
+      const [pending,setPending]=React.useState(null),[notice,setNotice]=React.useState(null),[expanded,setExpanded]=React.useState({})
+      const alive=useAlive(),gate=React.useRef(createOperationGate())
+      const childListId=React.useId?React.useId():'oj3-module-children'
+      function mutate(row,operation,label){
+        if(!isManagedModule(row)||row.editable!==true||!onModulesSaved||gate.current.busy('module'))return
+        if(nestedTiebaModeration(row)&&!installedModule(moduleRow(modules,'tieba')))return
+        return gate.current.run('module',async()=>{
+          setPending(row.id);setNotice(null)
+          try{
+            const result=await apiRequest('/modules',{id:row.id,operation,expected_revision:row.revision},{fetcher})
+            const saved=moduleRow(result.modules,row.id)
+            const expectedStatus={install:'disabled',enable:'enabled',disable:'disabled',uninstall:'not_installed'}[operation]
+            if(!isManagedModule(saved)||saved.revision<row.revision||saved.status!==expectedStatus)throw Error('未能核对模块状态，请刷新。')
+            onModulesSaved(result.modules)
+            if(alive.current)setNotice({message:row.title+'已'+label})
+            await onRefresh?.().catch(()=>{})
+          }catch(error){
+            if(error.conflict){
+              try{
+                await onRefresh?.()
+                if(alive.current)setNotice({message:'模块设置已刷新，请重新选择。',error:true})
+              }catch{
+                if(alive.current)setNotice({message:'模块设置已在别处修改，请刷新后重试。',error:true})
+              }
+            }else if(alive.current)setNotice({message:error.message,error:true})
+          }finally{if(alive.current)setPending(null)}
+        })
+      }
+      const rows=Array.isArray(modules)?modules.filter(row=>row&&typeof row.id==='string'&&typeof row.title==='string'):[]
+      const moderation=rows.find(nestedTiebaModeration),tieba=moduleRow(rows,'tieba')
+      const toolCatalog=Array.isArray(workflowTools)?workflowTools.filter(tool=>typeof tool?.id==='string'&&
+        typeof tool.name==='string'&&tool.name.trim()&&Object.hasOwn(mcpToolScopes,tool.module)):null
+      const groups=[['managed','可安装模块'],['optional','可选插件'],['built_in','内置模块']].map(([kind,title])=>
+        [title,rows.filter(row=>row.kind===kind&&!nestedTiebaModeration(row))]).filter(([,group])=>group.length)
+      const hasControls=validWorkflowControl(workflowControl)
+      function renderRow(row){
+        const state=Object.hasOwn(moduleStatus,row.status)?row.status:'unavailable'
+        const [status,tone]=row.id==='workflow'&&hasControls
+          ?workflowControl.active?moduleStatus.enabled:workflowControl.enabled?['未生效','pending']:moduleStatus.disabled
+          :moduleStatus[state]
+        const [section,page,subpage]=typeof row.section==='string'?row.section.split('/'):[]
+        const destination=NAV.find(([id])=>id===section)?.[2].find(([id])=>id===page)
+        const managed=isManagedModule(row),optional=row.kind==='optional',installed=['enabled','disabled'].includes(state)
+        const hasBundle=optional&&installed&&typeof row.package_name==='string'&&pluginPackageName.test(row.package_name)&&typeof pluginNavigation?.openBundle==='function'
+        const hasList=optional&&!hasBundle&&typeof pluginNavigation?.openList==='function'
+        const release=optional&&state==='not_installed'&&typeof row.release_url==='string'&&pluginReleaseUrl.test(row.release_url)?row.release_url:null
+        const showModeration=row.id==='tieba'&&installedModule(row)&&!!moderation
+        const toolScope=row.id==='workflow'?'general':['tieba','bilibili','qq'].includes(row.id)?row.id:null
+        const scopeTools=toolScope?toolCatalog?.filter(tool=>tool.module===toolScope):null
+        const showTools=!!scopeTools&&(toolScope==='general'||(managed?installedModule(row):installed)||scopeTools.length>0)
+        const showChild=showModeration||showTools,open=expanded[row.id]===true,childrenId=childListId+'-'+row.id
+        const childInactive=row===moderation&&state==='enabled'&&row.active===false
+        const location=childInactive?(enabledModule(tieba)&&tieba.active!==false?'当前未生效。':'贴吧已暂停，吧务管理当前未生效。'):optional?({
+          enabled:row.settings_label?'DSH 设置 → '+row.settings_label:'在 DSH 设置中打开该插件。',
+          disabled:'可在 DSH 的「插件」页面启用。',
+          not_installed:'在 DSH 的「插件 → 添加插件」中填入发布页的 .tgz 安装包链接。',
+          unavailable:'可在 DSH 的「插件」页面核对安装状态。',
+        })[state]:null
+        return h('li',{key:row.id,className:'oj3-row oj3-module-row'},
+          h('div',{className:'oj3-module-summary'},
+            h('div',{className:'oj3-module-description'},h('h4',null,row.title),hint(row.description),hint(location)),
+            h('div',{className:'oj3-inline oj3-module-actions'},
+              h('span',{className:'oj3-badge oj3-activity-state','data-tone':childInactive?'pending':tone},(optional||managed)&&installed?'已安装 · '+status:status),
+              destination&&!optional&&(!managed||(row.id==='appearance'?enabledModule(row):installedModule(row)))?
+                button('打开'+(row===moderation?'吧务管理':destination[1]),()=>row===moderation?onNavigate(section,page,subpage):onNavigate(section,page)):null,
+              managed&&(moduleOperations[state]??[]).map(([operation,label])=>button(label,()=>mutate(row,operation,label),
+                row.editable!==true||pending!==null||!onModulesSaved,operation==='install'||operation==='enable',{key:operation,'aria-label':label+row.title})),
+              hasBundle?button('查看插件',()=>{closeSettings?.();pluginNavigation.openBundle(row.package_name)}):null,
+              hasList?button('打开插件管理',()=>{closeSettings?.();pluginNavigation.openList()}):null,
+              release?h('a',{className:'oj3-btn oj3-module-link',href:release,target:'_blank',rel:'noopener noreferrer','aria-label':'查看'+row.title+'安装包'},'查看安装包'):null)),
+          showChild?moduleDisclosure(row.title+'子模块',open,childrenId,()=>setExpanded(value=>({...value,[row.id]:value[row.id]!==true}))):null,
+          showChild?h('ul',{id:childrenId,className:'oj3-module-list oj3-module-children',hidden:!open},
+            open&&showModeration?renderRow(moderation):null,
+            open&&showTools?h(ModuleMcpTools,{key:'mcp-tools',scope:toolScope,tools:scopeTools}):null):null)
+      }
+      const catalogue=groups.map(([title,group])=>
+        h('section',{key:title,className:'oj3-card'},h('h3',null,title),h('ul',{className:'oj3-module-list'},group.map(renderRow))))
+      return h(React.Fragment,null,pending?note('正在更新模块…'):notice?note(notice.message,notice.error):null,
+        catalogue.length?catalogue:note('未读取到模块状态，请刷新。'),
+        hasControls?h(WorkflowControls,{control:workflowControl,modules,fetcher,onControlSaved,onRefresh}):null)
+    }
+
+    const appearanceStorageKey='dsh-companion-unified.appearance'
+    const appearanceModuleStorageKey=appearanceStorageKey+'.module'
+    const appearances={
+      classic:'经典',glass:'玻璃拟态',aurora:'极光界面',swiss:'瑞士国际主义',cyberpunk:'赛博终端',
+      neumorphic:'新拟物柔光','soft-gradient':'柔雾渐层',ink:'水墨留白',isometric:'等距科技空间',
+    }
+    const validAppearance=value=>typeof value==='string'&&Object.hasOwn(appearances,value)
+    function readAppearanceValue(key){
+      try{return window.localStorage?.getItem(key)??null}catch{return null}
+    }
+    function saveAppearanceValue(key,value){
+      try{if(window.localStorage?.getItem(key)!==value)window.localStorage?.setItem(key,value)}catch{}
+    }
+    function readAppearance(){
+      const saved=readAppearanceValue(appearanceStorageKey)
+      return validAppearance(saved)?saved:'classic'
+    }
+    function cachedAppearanceModule(){
+      const known=readAppearanceValue(appearanceModuleStorageKey)
+      return known==='enabled'||known===null&&readAppearance()!=='classic'
+    }
+    function appearancePreview(){
+      return h('span',{className:'oj3-theme-preview','aria-hidden':true},
+        h('span',{className:'oj3-theme-preview-head'},h('span',{className:'oj3-theme-preview-identity'},'欧鲸鲸'),
+          h('span',{className:'oj3-theme-preview-motif'},h('span',null),h('span',null),h('span',null))),
+        h('span',{className:'oj3-theme-preview-nav'},['首页','平台','主动活动','人设'].map(label=>h('span',{key:label},label))),
+        h('span',{className:'oj3-theme-preview-overview'},
+          h('span',{className:'oj3-theme-preview-card oj3-theme-preview-quick'},h('strong',null,'常用入口'),
+            h('span',{className:'oj3-theme-preview-links'},['最近活动','设置平台','找记忆','托儿所'].map(label=>h('span',{key:label},label)))),
+          h('span',{className:'oj3-theme-preview-card oj3-theme-preview-today'},h('strong',null,'今天'),
+            h('span',{className:'oj3-theme-preview-metrics'},[['已用 Token','18,067'],['活动','6'],['心情','69']].map(([label,example])=>
+              h('span',{key:label},h('span',null,label),h('b',null,example))))),
+          h('span',{className:'oj3-theme-preview-card oj3-theme-preview-connections'},h('strong',null,'平台连接'),
+            h('span',{className:'oj3-theme-preview-platforms'},['QQ','贴吧','B站'].map(label=>h('span',{key:label},label))))))
+    }
+    function AppearancePicker({value,onChange}){
+      const group=React.useId()
+      return card('选择主题','点击任意预览即可应用到设置界面。',
+        h('fieldset',{className:'oj3-theme-grid'},h('legend',{className:'oj3-theme-legend'},'设置界面主题'),
+          Object.entries(appearances).map(([id,label])=>h('label',{key:id,className:'oj3-theme-option','data-style':id},
+            h('input',{type:'radio',name:group,value:id,checked:value===id,onChange:()=>onChange(id)}),
+            appearancePreview(),h('span',{className:'oj3-theme-name'},label),
+            h('span',{className:'oj3-theme-selection','aria-hidden':true})))))
+    }
+    const loadingPieces=(part,count)=>Array.from({length:count},(_,index)=>
+      h('span',{key:index,className:'oj3-load-'+part,style:{'--oj-piece':index}}))
+    const loadingArtwork={
+      classic:()=>h('span',{className:'oj3-load-track'},h('span',{className:'oj3-load-sweep'})),
+      glass:()=>loadingPieces('pane',3),
+      aurora:()=>loadingPieces('curtain',3),
+      swiss:()=>h('span',{className:'oj3-load-type-grid'},loadingPieces('tile',8)),
+      cyberpunk:()=>h('span',{className:'oj3-load-terminal'},loadingPieces('signal',12),h('span',{className:'oj3-load-scan'})),
+      neumorphic:()=>h('span',{className:'oj3-load-dial'},h('span',{className:'oj3-load-needle'})),
+      'soft-gradient':()=>loadingPieces('orb',3),
+      ink:()=>[...loadingPieces('wash',3),h('span',{className:'oj3-load-drop',key:'drop'})],
+      isometric:()=>[h('span',{className:'oj3-load-base',key:'base'}),...loadingPieces('block',3)],
+    }
+    function PanelLoading({refreshing=false,appearance='classic'}={}){
+      const theme=validAppearance(appearance)?appearance:'classic'
+      return h('div',{className:'oj3-loading',role:'status','aria-atomic':true,'data-mode':refreshing?'refresh':'initial','data-loader':theme},
+        h('div',{className:'oj3-loading-visual','aria-hidden':true},loadingArtwork[theme]()),
+        h('p',{className:'oj3-loading-label'},refreshing?'正在刷新设置…':'正在加载设置…'))
+    }
+
+    function Panel({initialSnapshot=null,fetcher,initialSection='overview',initialPage,getPluginNavigation,closeSettings}={}){
       const first=NAV.find(row=>row[0]===initialSection)??NAV[0]
       const requestedPage=first[0]==='persona'&&['mood','hormone'].includes(initialPage)?'state':initialPage
       const firstPage=first[2].some(row=>row[0]===requestedPage)?requestedPage:first[2][0][0]
-      const [section,setSection]=React.useState(first[0]),[page,setPage]=React.useState(firstPage),[snapshot,setSnapshot]=React.useState(initialSnapshot),[activity,setActivity]=React.useState(initialSnapshot?.activity??null),[error,setError]=React.useState(''),[loading,setLoading]=React.useState(!initialSnapshot)
-      const alive=useAlive(),snapshotSeq=React.useRef(0),activitySeq=React.useRef(0)
-      async function reload(){const seq=++snapshotSeq.current,activityVersion=++activitySeq.current;setLoading(true);try{const result=await readSettingsSnapshot(fetcher);if(!result.documents||!result.profiles)throw new Error('设置还没读到，请刷新');if(alive.current&&seq===snapshotSeq.current){setSnapshot(result);if(result.activity&&activityVersion===activitySeq.current)setActivity(result.activity);setError('')}return result}catch(error){if(alive.current&&seq===snapshotSeq.current)setError(error.message);throw error}finally{if(alive.current&&seq===snapshotSeq.current)setLoading(false)}}
-      async function loadActivity(){const seq=++activitySeq.current;try{const result=await apiRequest('/activity',undefined,{fetcher});if(alive.current&&seq===activitySeq.current)setActivity(result.activity??result)}catch(error){if(alive.current&&seq===activitySeq.current)setError(error.message)}}
+      const [section,setSection]=React.useState(first[0]),[requested,setPage]=React.useState(firstPage),[snapshot,setSnapshot]=React.useState(initialSnapshot),[activity,setActivity]=React.useState(initialSnapshot?.activity??null),[error,setError]=React.useState(''),[loading,setLoading]=React.useState(!initialSnapshot)
+      const [selectedTheme,setTheme]=React.useState(readAppearance),[bootAppearance]=React.useState(cachedAppearanceModule)
+      const [tiebaTab,setTiebaTab]=React.useState('settings')
+      const [activityError,setActivityError]=React.useState('')
+      const tiebaModule=moduleRow(snapshot?.modules,'tieba'),moderationModule=moduleRow(snapshot?.modules,'tieba_moderation')
+      const moderationInstalled=installedModule(tiebaModule)&&nestedTiebaModeration(moderationModule)&&installedModule(moderationModule)
+      const moderationActive=moderationInstalled&&enabledModule(tiebaModule)&&tiebaModule.active!==false&&
+        enabledModule(moderationModule)&&moderationModule.active===true
+      const appearanceEnabled=snapshot?enabledModule(moduleRow(snapshot.modules,'appearance')):bootAppearance
+      const appearance=appearanceEnabled?selectedTheme:'classic'
+      const traceAvailable=snapshot?.capabilities?.workflow_trace===true
+      const navigation=NAV.find(row=>row[0]===section),pages=navigation[2].filter(([id])=>{
+        if(id==='trace')return traceAvailable
+        if(section==='modules'&&id==='appearance')return appearanceEnabled
+        if(section==='platforms'||section==='persona'&&Object.hasOwn(NAMES,id)&&id!=='main'){
+          const row=moduleRow(snapshot?.modules,id)
+          return row?.kind!=='managed'||installedModule(row)
+        }
+        return true
+      })
+      const page=pages.some(([id])=>id===requested)?requested:pages[0]?.[0]??null
+      function changeAppearance(value){
+        if(!appearanceEnabled||!validAppearance(value))return
+        setTheme(value)
+        saveAppearanceValue(appearanceStorageKey,value)
+      }
+      const alive=useAlive(),snapshotSeq=React.useRef(0),activitySeq=React.useRef(0),activityFlight=React.useRef(null)
+      async function reload(){
+        const seq=++snapshotSeq.current,activityVersion=++activitySeq.current
+        setLoading(true)
+        try{
+          const result=await readSettingsSnapshot(fetcher)
+          if(!result.documents||!result.profiles)throw Error('设置还没读到，请刷新')
+          if(alive.current&&seq===snapshotSeq.current){
+            setSnapshot(previous=>{
+              const workflow_control=validWorkflowControl(result.workflow_control)&&previous?.workflow_control?.revision>result.workflow_control.revision
+                ?previous.workflow_control:result.workflow_control
+              return {...result,workflow_control,modules:mergeModuleRows(previous?.modules,result.modules)}
+            })
+            if(result.activity&&activityVersion===activitySeq.current){
+              setActivity(previous=>result.activity_details===false?mergeCompactActivity(previous,result.activity):result.activity)
+              if(result.activity_details!==false)setActivityError('')
+            }
+            setError('')
+          }
+          return result
+        }catch(error){if(alive.current&&seq===snapshotSeq.current)setError(error.message);throw error}
+        finally{if(alive.current&&seq===snapshotSeq.current)setLoading(false)}
+      }
+      function loadActivity(summary=false){
+        if(!alive.current||window.document?.visibilityState==='hidden')return Promise.resolve()
+        const compact=summary===true,pending=activityFlight.current
+        if(pending){
+          if(pending.seq===activitySeq.current&&(compact||!pending.compact))return pending.promise
+          return pending.promise.then(()=>loadActivity(compact))
+        }
+        const seq=++activitySeq.current
+        const promise=readActivity(fetcher,compact).then(result=>{
+          if(alive.current&&seq===activitySeq.current){
+            const received=result.activity??result
+            setActivity(previous=>result.activity_details===false?mergeCompactActivity(previous,received):received)
+            setActivityError('')
+          }
+        }).catch(error=>{
+          if(alive.current&&seq===activitySeq.current)setActivityError(error.message)
+        }).finally(()=>{if(activityFlight.current?.seq===seq)activityFlight.current=null})
+        activityFlight.current={seq,compact,promise}
+        return promise
+      }
+      const loadActivitySummary=()=>loadActivity(true)
       React.useEffect(()=>{if(!initialSnapshot)reload().catch(()=>{})},[])
+      const appearanceStatus=moduleRow(snapshot?.modules,'appearance')?.status
+      React.useEffect(()=>{
+        if(appearanceStatus)saveAppearanceValue(appearanceModuleStorageKey,appearanceEnabled?'enabled':'disabled')
+      },[appearanceStatus,appearanceEnabled])
+      React.useEffect(()=>{
+        function syncAppearance(event){
+          if(event.key===appearanceStorageKey||event.key===null)setTheme(readAppearance())
+          if(event.key===appearanceModuleStorageKey)reload().catch(()=>{})
+        }
+        window.addEventListener?.('storage',syncAppearance)
+        return()=>window.removeEventListener?.('storage',syncAppearance)
+      },[fetcher])
       const hasBusy=tasksOf(activity).some(busyTask)
-      const showsActivity=section==='activity'&&['queue','budget'].includes(page)
-      React.useEffect(()=>{if(!hasBusy&&!showsActivity)return;const timer=window.setInterval(loadActivity,8000);return()=>window.clearInterval(timer)},[hasBusy,showsActivity])
-      const navigation=NAV.find(row=>row[0]===section),docs=snapshot?.documents??{},document=id=>docs[id],settings=docs.settings?.value??{}
-      const form=(id,spec,title,subtitle)=>h(DocumentForm,{key:id+':'+title,document:document(id),spec:FIELDS[spec],title,subtitle,onSaved:reload,fetcher})
+      const showsActivity=!!snapshot&&section==='activity'&&['queue','budget'].includes(page)
+      const showsDetailedActivity=showsActivity&&page==='queue'
+      const compactActivity=snapshot?.activity_details===false,shouldPollActivity=showsActivity||hasBusy
+      React.useEffect(()=>{
+        if(!shouldPollActivity)return
+        const doc=window.document
+        const poll=()=>{void loadActivity(!showsDetailedActivity)}
+        if(showsActivity&&compactActivity)poll()
+        const timer=window.setInterval(poll,8000)
+        doc?.addEventListener?.('visibilitychange',poll)
+        return()=>{window.clearInterval(timer);doc?.removeEventListener?.('visibilitychange',poll)}
+      },[shouldPollActivity,showsActivity,showsDetailedActivity,compactActivity,fetcher])
+      async function refreshPanel(){
+        const seq=snapshotSeq.current+1
+        const result=await reload()
+        if(alive.current&&seq===snapshotSeq.current&&showsDetailedActivity&&result.activity_details===false)await loadActivity()
+      }
+      const docs=snapshot?.documents??{},document=id=>docs[id],settings=docs.settings?.value??{}
+      const form=(id,specId,title,subtitle,sectionContent)=>{
+        const raw=FIELDS[specId]
+        const spec=isManagedModule(moduleRow(snapshot?.modules,specId))
+          ?{...raw,common:raw.common.filter(field=>field.path!=='enabled')}:raw
+        return h(DocumentForm,{key:id+':'+title,document:document(id),spec,title,subtitle,sectionContent,onSaved:reload,fetcher})
+      }
+      const navigate=(nextSection,nextPage,subpage)=>{
+        setSection(nextSection);setPage(nextPage)
+        setTiebaTab(nextSection==='platforms'&&nextPage==='tieba'&&subpage==='moderation'?'moderation':'settings')
+      }
       let content=null
       if(snapshot){
-        if(section==='overview')content=h(Overview,{snapshot,activity,onNavigate:(section,page)=>{setSection(section);setPage(page)},onOpenPlatform:platform=>{setSection('platforms');setPage(platform)}})
+        if(section==='overview')content=h(Overview,{snapshot,activity,onNavigate:navigate,onOpenPlatform:platform=>navigate('platforms',platform)})
         if(section==='persona'){
           const separateQQFollow=page==='qq'&&snapshot.capabilities?.qq_main_persona===true&&!!document('qq')
           if(page==='speech')content=form(settings.speech_document_id??'speech','speech','表达提醒')
@@ -1295,38 +2100,70 @@ window.__ModuleLoader__.load({
               spec:personaAutoEditSpec(page),title:'自动改进人设',onSaved:reload,fetcher}):null,
             snapshot.capabilities?.persona_export?h('details',{className:'oj3-details'},h('summary',null,'人设导出与检查'),h(OwnerInsights,{key:'export-'+page,platform:page,fetcher})):null)
         }
-        if(section==='memory')content=page==='search'?h(MemorySearch,{fetcher}):page==='diary'?h(Diary,{fetcher}):page==='people'?h(People,{fetcher,sharing:settings.familiarity?.sharing,detailsAvailable:snapshot.capabilities?.people_detail===true,summaryAvailable:snapshot.capabilities?.people_summary===true}):page==='learning'?h(React.Fragment,null,snapshot.capabilities?.reply_learning===true?h(ReplyLearningList,{fetcher,onActivity:loadActivity}):null,h(LearningItems,{snapshot,activity,onSaved:reload,onActivity:loadActivity,fetcher}),foldSettings('学习设置',form(settings.learning_document_id??'learning','learning','学习来源'),form('learning-loop','learning_loop','整理与使用','自动整理遵守活动时段和额度。'))):form('settings','memory','记忆设置')
+        if(section==='memory')content=page==='search'?h(MemorySearch,{fetcher}):page==='diary'?h(Diary,{fetcher}):page==='people'?h(People,{fetcher,sharing:settings.familiarity?.sharing,detailsAvailable:snapshot.capabilities?.people_detail===true,summaryAvailable:snapshot.capabilities?.people_summary===true}):page==='learning'?h(React.Fragment,null,snapshot.capabilities?.reply_learning===true?h(ReplyLearningList,{fetcher,onActivity:loadActivitySummary}):null,h(LearningItems,{snapshot,activity,onSaved:reload,onActivity:loadActivitySummary,fetcher}),foldSettings('学习设置',form(settings.learning_document_id??'learning','learning','学习来源'),form('learning-loop','learning_loop','整理与使用','自动整理遵守活动时段和额度。'))):form('settings','memory','记忆设置')
         if(section==='activity'){
           const replyLearning=snapshot.capabilities?.reply_learning===true?{fetcher,onChanged:loadActivity}:null
-          content=page==='queue'?h(React.Fragment,null,card('最近活动',null,h(TaskList,{activity,onRefresh:loadActivity,replyLearning})),snapshot.capabilities?.daily_report?h('details',{className:'oj3-details'},h('summary',null,'按日查看旧记录'),h(OwnerInsights,{report:true,fetcher})):null):page==='school'?h(SchoolPanel,{fetcher}):form(settings.activity_document_id??'activity',page,page==='budget'?'额度设置':'日常安排')
+          content=page==='queue'?h(React.Fragment,null,card('最近活动',null,h(TaskList,{activity,onRefresh:loadActivity,replyLearning})),snapshot.capabilities?.daily_report?h('details',{className:'oj3-details'},h('summary',null,'按日查看旧记录'),h(OwnerInsights,{report:true,fetcher})):null):page==='trace'?h(WorkflowTrace,{fetcher}):page==='school'?h(SchoolPanel,{fetcher}):form(settings.activity_document_id??'activity',page,page==='budget'?'额度设置':'日常安排')
           if(page==='budget'){
             const budget=activity?.budget??snapshot.overview?.budget??{},used=budget.autonomous_wakes,limit=document(settings.activity_document_id??'activity')?.value.budget?.daily_wake_limit??budget.daily_wake_limit
             content=h(React.Fragment,null,card('自动用量',null,tokenStats(budget),h('details',{className:'oj3-details'},h('summary',null,'手动与待确认用量'),hint('手动执行 '+printable(budget.manual_known_tokens)+' Token'),hint('手动待确认 '+printable(budget.manual_uncertain_tokens??0)+' Token'))),card('活动次数',null,h('div',{className:'oj3-statgrid'},stat('主动活动',Number.isSafeInteger(used)&&Number.isSafeInteger(limit)?used+' / '+limit:'—'),stat('手动执行',budget.manual_wakes),stat('回应消息',budget.incoming_wakes)),Number.isSafeInteger(used)&&Number.isSafeInteger(limit)?hint('还可主动 '+Math.max(0,limit-used)+' 次'):null),content)
           }
         }
-        if(section==='platforms')content=h(React.Fragment,null,
+        if(section==='platforms')content=page===null?card('平台连接','在模块管理中安装需要使用的渠道。',
+          button('打开模块管理',()=>navigate('modules','catalog'),false,true)):h(React.Fragment,null,
+          platformAvailable(snapshot.modules,page)?null:card('渠道模块已暂停','可以修改配置。启用后恢复连接和活动。',
+            button('打开模块管理',()=>navigate('modules','catalog'))),
           h(AccountBinding,{key:page+'-binding',platform:page,snapshot,onSaved:reload,fetcher}),
           page==='qq'?form(settings.activity_document_id??'activity','qq_owner','主人'):null,
-          form(settings.platform_document_ids?.[page]??page,page,NAMES[page]+'设置'),
+          form(settings.platform_document_ids?.[page]??page,page,NAMES[page]+'设置',undefined,
+            page==='tieba'?{'自动看回复':h(TiebaInboxHealth,{snapshot})}:undefined),
           page==='qq'?foldSettings('查看 QQ 亲疏',h(QQAffinity,{key:'qq-affinity',fetcher})):
             foldSettings('手动操作：浏览、检查新消息',
               h(ManualRound,{key:page+'-round',platform:page,activity,capabilities:snapshot.capabilities,onActivity:loadActivity,fetcher,fixedWindow:settings.platform_chat_windows?.includes(page)===true}),
-              h(InboxActions,{platform:page,snapshot,fetcher,onActivity:loadActivity,onSaved:reload})),
+              h(InboxActions,{platform:page,snapshot,fetcher,onActivity:loadActivitySummary,onSaved:reload})),
           page==='tieba'?h(TiebaBlacklist,{fetcher}):null,
           page==='tieba'?foldSettings('查看各吧说话方式',h(TiebaAtmosphere,{snapshot,fetcher})):null,
           page==='bilibili'?foldSettings('B 站自动收件设置',form(docs.bilibili?.value?.bilibili?.inbox_document_id??'bilibili-inbox','inbox','自动看回复')):null)
+        if(section==='platforms'&&page==='tieba'&&moderationInstalled){
+          const showingModeration=tiebaTab==='moderation'
+          content=h(React.Fragment,null,
+            h('nav',{className:'oj3-actions',role:'tablist','aria-label':'贴吧设置分区'},
+              ...[['settings','贴吧设置'],['moderation','吧务管理']].map(([value,label])=>
+                button(label,()=>setTiebaTab(value),false,tiebaTab===value,{key:value,role:'tab','aria-selected':tiebaTab===value}))),
+            showingModeration?(moderationActive?h(TiebaModerationPanel,{fetcher,readOnly:moderationModule.editable!==true}):
+              card('吧务管理已暂停',enabledModule(tiebaModule)&&tiebaModule.active!==false?'请在模块管理中启用贴吧-吧务管理。':'启用贴吧后可恢复吧务管理。',
+                button('打开模块管理',()=>navigate('modules','catalog')))):content)
+        }
+        if(section==='modules')content=page==='appearance'?h(AppearancePicker,{value:appearance,onChange:changeAppearance}):h(ModuleCenter,{modules:snapshot.modules,onNavigate:navigate,pluginNavigation:getPluginNavigation?.(),closeSettings,
+          onModulesSaved:modules=>{if(alive.current)setSnapshot(previous=>({...previous,modules:mergeModuleRows(previous?.modules,modules)}))},
+          workflowControl:snapshot.workflow_control,workflowTools:snapshot.workflow_tools,fetcher,onRefresh:reload,onControlSaved:value=>{
+            if(alive.current)setSnapshot(previous=>!validWorkflowControl(previous?.workflow_control)||previous.workflow_control.revision>value.revision
+              ?previous:{...previous,workflow_control:value})
+          }})
         if(section==='portability')content=page==='update'?h(UpdateCheck,{snapshot,fetcher}):h(Portability,{key:page,page,capabilities:snapshot.capabilities,fetcher,onSaved:reload})
       }
-      return h('div',{className:'oj3'},h('header',{className:'oj3-head'},h('div',null,h('h2',null,'欧鲸鲸')),button(loading?'读取中…':'刷新',()=>reload().catch(()=>{}),loading)),
-        error?note(error,true):null,!snapshot?note(loading?'正在加载…':'设置暂时无法打开，请刷新。'):h(React.Fragment,null,
-          h('nav',{className:'oj3-nav',role:'tablist','aria-label':'设置主导航'},NAV.map(([id,label,pages])=>h('button',{key:id,type:'button',role:'tab','aria-selected':section===id,className:'oj3-tab',onClick:()=>{setSection(id);setPage(pages[0][0])}},label))),
-          h('div',{className:'oj3-layout'},navigation[2].length>1?h('nav',{className:'oj3-subnav',role:'tablist','aria-label':navigation[1]+'分区'},navigation[2].map(([id,label])=>h('button',{key:id,type:'button',role:'tab','aria-selected':page===id,className:'oj3-subtab',onClick:()=>setPage(id)},label))):null,h('main',{className:'oj3-content',key:section+':'+page},content))))
+      return h('div',{className:'oj3','data-appearance':appearance,'data-section':section,'data-page':page},
+        h('header',{className:'oj3-head'},h('div',{className:'oj3-identity'},h('h2',null,'欧鲸鲸')),
+          appearance==='isometric'?h('div',{className:'oj3-iso-scene','aria-hidden':true},
+            ['mint','short','blue'].map(tone=>h('span',{key:tone,className:'oj3-iso-tower oj3-iso-tower--'+tone}))):null,
+          h('div',{className:'oj3-head-actions'},
+            button('刷新',()=>refreshPanel().catch(()=>{}),loading))),
+        error?note(error,true):null,loading?h(PanelLoading,{refreshing:!!snapshot,appearance}):null,
+        !snapshot?(loading||error?null:note('设置暂时无法打开，请刷新。')):h(React.Fragment,null,
+          h('nav',{className:'oj3-nav',role:'tablist','aria-label':'设置主导航'},NAV.map(([id,label,pages])=>h('button',{key:id,type:'button',role:'tab','aria-selected':section===id,className:'oj3-tab',onClick:()=>navigate(id,pages[0][0])},label))),
+          h('div',{className:'oj3-layout','data-has-subnav':pages.length>1},pages.length>1?h('nav',{className:'oj3-subnav',role:'tablist','aria-label':navigation[1]+'分区'},pages.map(([id,label])=>h('button',{key:id,type:'button',role:'tab','aria-selected':page===id,className:'oj3-subtab',onClick:()=>navigate(section,id)},label))):null,h('main',{className:'oj3-content',key:section+':'+page,'aria-busy':loading},showsActivity&&activityError?note(activityError,true):null,content))))
     }
-    return {inject:['slots','uiConversation'],Panel,NAV,FIELDS,CSS,OwnerInsights,apiRequest,decodeField,buildPatch,createOperationGate,taskState,busyTask,DocumentForm,PersonaForm,QQMainPersona,ManualRound,InboxActions,ProgressBar,TaskProgress,AccountBinding,MemorySearch,Diary,People,PeopleDetail,peopleSummaryStatus,QQAffinity,Portability,TaskList,TaskAction,RecentEvent,HormoneState,LearningItem,LearningItems,ReplyLearningButton,ReplyCorrection,ReplyLearningList,TiebaAtmosphere,UpdateCheck,SchoolPanel,MediaGallery,GalleryTile,GalleryPreview,resultUrl,platformActivityDefinition,PlatformActivityRow,PlatformRoundDock,PlatformRoundForm,
+    return {inject:['slots','uiConversation'],Panel,ModuleCenter,ModuleMcpTools,AppearancePicker,PanelLoading,WorkflowControls,WorkflowTrace,WorkflowTraceRow,NAV,FIELDS,CSS,OwnerInsights,apiRequest,decodeField,buildPatch,createOperationGate,taskState,busyTask,DocumentForm,PersonaForm,QQMainPersona,ManualRound,InboxActions,ProgressBar,TaskProgress,AccountBinding,MemorySearch,Diary,People,PeopleDetail,peopleSummaryStatus,QQAffinity,Portability,TaskList,TaskAction,RecentEvent,HormoneState,LearningItem,LearningItems,ReplyLearningButton,ReplyCorrection,ReplyLearningList,TiebaAtmosphere,TiebaModerationPanel,TiebaModerationRules,UpdateCheck,SchoolPanel,MediaGallery,GalleryTile,GalleryPreview,resultUrl,platformActivityDefinition,PlatformActivityRow,PlatformRoundDock,PlatformRoundForm,
       apply(ctx){
         const style=document.createElement('style');style.setAttribute('data-plugin-css','companion-native-v3');style.textContent=CSS;document.head.appendChild(style)
         const slots=(typeof ctx.get==='function'?ctx.get('slots'):null)||ctx.slots,off=[()=>style.remove()]
-        if(slots){off.push(slots.inject('settings.section',()=>slots.register({name:'settings.section',id:'companion-unified',order:6,label:'欧鲸鲸'},()=>h(Panel))));off.push(slots.inject('plugins.bundle.config',()=>slots.register({name:'plugins.bundle.config',key:'dsh-companion-unified'},()=>h(Panel))))}
+        if(slots){
+          const getPluginNavigation=()=>ctx.get?.('pluginNavigation')??ctx.pluginNavigation
+          off.push(slots.inject('settings.section',()=>slots.register({name:'settings.section',id:'companion-unified',order:6,label:'欧鲸鲸'},({close}={})=>h(Panel,{getPluginNavigation,closeSettings:close}))))
+          off.push(slots.inject('settings.section.icon',()=>slots.register({name:'settings.section.icon',id:'tieba-moderation'},
+            ()=>h('span',{hidden:true,'data-oj-legacy-tieba-nav':''}))))
+          off.push(slots.inject('plugins.bundle.config',()=>slots.register({name:'plugins.bundle.config',key:'dsh-companion-unified'},()=>h(Panel,{getPluginNavigation}))))
+        }
         if(slots&&ctx.uiConversation?.events){
           off.push(slots.inject('conversation.chat.node',()=>slots.register({name:'conversation.chat.node',key:PLATFORM_ACTIVITY},PlatformActivityRow)))
           off.push(ctx.uiConversation.events.register(platformActivityDefinition))

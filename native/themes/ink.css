@@ -1,0 +1,209 @@
+.oj3[data-appearance="ink"] {
+  --oj-bg: #f5f3eb;
+  --oj-border: #c6c1b4;
+  --oj-muted: #535f56;
+  --oj-brand: #923d30;
+  --oj-ink-paper: #ece8de;
+  --oj-ink-text: #27322d;
+  --oj-ink-line: #77877d;
+  --oj-ink-shade: #e5e7de;
+  --oj-ink-control: #f0efe6;
+  --oj-ink-solid: #34453d;
+  --oj-ink-on-solid: #fffdf5;
+  --oj-ink-serif: 'Songti SC', 'Noto Serif CJK SC', 'Noto Serif SC', STSong, SimSun, Georgia, serif;
+  color-scheme: light;
+  color: var(--oj-ink-text);
+  padding: clamp(16px, 4%, 38px);
+  border: 1px solid var(--oj-border);
+  border-radius: 2px;
+  background-color: var(--oj-ink-paper);
+  background-image:
+    linear-gradient(115deg, rgb(255 255 255 / 37%), transparent 57%),
+    repeating-linear-gradient(0deg, rgb(37 48 41 / 2.7%) 0 1px, transparent 1px 6px);
+}
+
+.oj3[data-appearance="ink"] .oj3-head {
+  isolation: isolate;
+  position: relative;
+  align-items: flex-end;
+  min-height: 112px;
+  padding: 16px 2px 19px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--oj-border);
+}
+
+.oj3[data-appearance="ink"] .oj3-head::before,
+.oj3[data-appearance="ink"] .oj3-head::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.oj3[data-appearance="ink"] .oj3-head::before {
+  inset: -8px 0 6px auto;
+  width: min(67%, 350px);
+  background:
+    radial-gradient(circle at 73% 37%, rgb(153 171 156 / 41%) 0 28px, rgb(153 171 156 / 26%) 31px, transparent 35px),
+    radial-gradient(ellipse 38% 26% at 94% 83%, rgb(102 127 113 / 32%), transparent 97%),
+    radial-gradient(ellipse at 81% 90%, rgb(106 132 113 / 19%), transparent 65%);
+}
+
+.oj3[data-appearance="ink"] .oj3-head::after {
+  inset: auto 0 0 auto;
+  width: min(65%, 350px);
+  height: 72px;
+  background: linear-gradient(180deg, rgb(48 68 58 / 34%), rgb(104 124 110 / 15%) 60%, transparent);
+  clip-path: polygon(0 87%, 8% 73%, 22% 58%, 33% 36%, 43% 48%, 52% 33%, 63% 43%, 73% 14%, 81% 9%, 90% 29%, 100% 35%, 100% 100%, 0 100%);
+  filter: blur(3px);
+}
+
+.oj3[data-appearance="ink"] :is(h2, h3, h4) {
+  font-family: var(--oj-ink-serif);
+  font-weight: 700;
+}
+
+.oj3[data-appearance="ink"] .oj3-head h2 {
+  font-size: clamp(29px, 4.8cqi, 47px);
+  letter-spacing: .065em;
+  line-height: 1.2;
+  margin: 0;
+}
+
+.oj3[data-appearance="ink"] .oj3-nav {
+  padding: 0 0 12px;
+  gap: 6px;
+  border: 0;
+  border-bottom: 1px solid var(--oj-border);
+  border-radius: 0;
+  background: transparent;
+}
+
+.oj3[data-appearance="ink"] .oj3-tab {
+  border: 1px solid transparent;
+  border-block-end-width: 2px;
+  border-radius: 0;
+  color: var(--oj-ink-text);
+  font-weight: 650;
+}
+
+.oj3[data-appearance="ink"] .oj3-subnav { gap: 9px; }
+
+.oj3[data-appearance="ink"] .oj3-subtab {
+  color: var(--oj-muted);
+  background: transparent;
+  border: 1px solid var(--oj-border);
+  border-radius: 3px;
+}
+
+.oj3[data-appearance="ink"] :is(.oj3-tab, .oj3-subtab, .oj3-btn):hover:not(:disabled) { background: var(--oj-ink-shade); }
+
+.oj3[data-appearance="ink"] .oj3-tab[aria-selected="true"] {
+  color: var(--oj-brand);
+  border-block-end-color: var(--oj-brand);
+  background: rgb(255 253 245 / 48%);
+  font-weight: 700;
+}
+
+.oj3[data-appearance="ink"] :is(.oj3-subtab[aria-selected="true"], .oj3-btn[aria-pressed="true"]) {
+  color: var(--oj-brand);
+  border-color: var(--oj-brand);
+  background: var(--oj-bg);
+  font-weight: 700;
+}
+
+.oj3[data-appearance="ink"] :is(.oj3-card, .oj3-learning-card, .oj3-gallery-item) {
+  background: var(--oj-bg);
+  border-color: var(--oj-border);
+  border-radius: 3px;
+}
+
+.oj3[data-appearance="ink"] .oj3-card {
+  padding: clamp(16px, 2.8cqi, 24px) clamp(14px, 3.4cqi, 28px);
+  margin-bottom: 17px;
+}
+
+.oj3[data-appearance="ink"] .oj3-card > h3 {
+  color: var(--oj-ink-solid);
+  font-size: 21px;
+  letter-spacing: .035em;
+  margin-bottom: 15px;
+}
+
+.oj3[data-appearance="ink"] :is(.oj3-reply-text, .oj3-manuscript) {
+  font-family: var(--oj-ink-serif);
+  line-height: 1.85;
+}
+
+.oj3[data-appearance="ink"] .oj3-activity-day .oj3-task-card {
+  padding: 12px 2px;
+  margin: 0;
+  border-top: 1px solid var(--oj-border);
+  background: none;
+  border-radius: 0;
+}
+
+.oj3[data-appearance="ink"] :is(.oj3-field, .oj3-btn, .oj3-setting-fold, .oj3-setting-help-text, .oj3-gallery-preview) {
+  color: var(--oj-ink-text);
+  background: var(--oj-ink-control);
+  border-color: var(--oj-ink-line);
+  border-radius: 4px;
+}
+
+.oj3[data-appearance="ink"] .oj3-field::placeholder { color: var(--oj-muted); opacity: 1; }
+
+.oj3[data-appearance="ink"] .oj3-primary,
+.oj3[data-appearance="ink"] .oj3-primary:hover:not(:disabled) {
+  color: var(--oj-ink-on-solid);
+  background: var(--oj-ink-solid);
+  border-color: var(--oj-ink-solid);
+}
+
+.oj3[data-appearance="ink"] :is(.oj3-note, .oj3-stat, .oj3-task-result, .oj3-recent-source) {
+  background: var(--oj-ink-shade);
+  border-radius: 3px;
+}
+
+.oj3[data-appearance="ink"] :is(.oj3-stat, .oj3-reply-text) { border-inline-start: 2px solid var(--oj-ink-line); }
+.oj3[data-appearance="ink"] .oj3-badge { background: #e3e8dc; border-radius: 4px; }
+.oj3[data-appearance="ink"] :is(.oj3-success, .oj3-learning-card .oj3-learning-status[data-status="active"]) { color: #365b48; }
+.oj3[data-appearance="ink"] .oj3-activity-state[data-tone="success"] { color: #365b48; background: #e1eade; }
+.oj3[data-appearance="ink"] .oj3-activity-state[data-tone="warning"] { color: #684d22; background: #eee6d3; }
+.oj3[data-appearance="ink"] .oj3-error { color: #8e392e; background: #f1e3da; border-color: currentColor; }
+.oj3[data-appearance="ink"] .oj3-dot-ready { background: #365b48; }
+.oj3[data-appearance="ink"] .oj3-dot-attention { background: #816534; }
+.oj3[data-appearance="ink"] .oj3-progress { background: #d9dfd4; }
+.oj3[data-appearance="ink"] .oj3-progress > span { background: var(--oj-ink-solid); }
+
+.oj3[data-appearance="ink"] :is(button, input, textarea, select, summary, a):focus-visible {
+  outline: 2px solid var(--oj-brand);
+  outline-offset: 3px;
+}
+
+@container companion-panel (max-width: 440px) {
+  .oj3[data-appearance="ink"] .oj3-head { min-height: 0; padding-block: 10px 14px; }
+  .oj3[data-appearance="ink"] .oj3-head::after { height: 46px; }
+  .oj3[data-appearance="ink"] .oj3-card { padding-block: 16px; }
+  .oj3[data-appearance="ink"] .oj3-subtab { padding-inline: 8px; }
+}
+
+@media (forced-colors: active) {
+  .oj3[data-appearance="ink"],
+  .oj3[data-appearance="ink"] :is(.oj3-card, .oj3-tab, .oj3-subtab, .oj3-btn, .oj3-field, .oj3-stat, .oj3-note) {
+    color: CanvasText;
+    background: Canvas;
+    border-color: CanvasText;
+    box-shadow: none;
+  }
+
+  .oj3[data-appearance="ink"] .oj3-head::before,
+  .oj3[data-appearance="ink"] .oj3-head::after { display: none; }
+
+  .oj3[data-appearance="ink"] :is(.oj3-tab[aria-selected="true"], .oj3-subtab[aria-selected="true"], .oj3-btn[aria-pressed="true"], .oj3-primary) {
+    color: HighlightText;
+    background: Highlight;
+    border-color: Highlight;
+  }
+
+  .oj3[data-appearance="ink"] :is(button, input, textarea, select, summary, a):focus-visible { outline-color: Highlight; }
+}

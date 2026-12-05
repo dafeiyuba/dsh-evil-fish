@@ -1,0 +1,82 @@
+.oj3 {
+  --oj-section-gap: 14px;
+  --oj-workspace-rail: 142px;
+  --oj-workspace-gap: 20px;
+}
+
+.oj3[data-appearance="glass"] { --oj-section-gap: 17px; --oj-workspace-rail: 132px; }
+.oj3[data-appearance="aurora"] { --oj-section-gap: 20px; --oj-workspace-rail: 124px; --oj-workspace-gap: 24px; }
+.oj3[data-appearance="swiss"] { --oj-section-gap: 16px; --oj-workspace-rail: 120px; --oj-workspace-gap: 25px; }
+.oj3[data-appearance="cyberpunk"] { --oj-section-gap: 9px; --oj-workspace-rail: 132px; --oj-workspace-gap: 13px; }
+.oj3[data-appearance="neumorphic"] { --oj-section-gap: 18px; --oj-workspace-rail: 136px; }
+.oj3[data-appearance="soft-gradient"] { --oj-section-gap: 19px; --oj-workspace-gap: 24px; }
+.oj3[data-appearance="ink"] { --oj-section-gap: clamp(14px, 2.65cqi, 22px); --oj-workspace-rail: 126px; --oj-workspace-gap: 24px; }
+.oj3[data-appearance="isometric"] { --oj-section-gap: 13px; --oj-workspace-rail: 130px; --oj-workspace-gap: 16px; }
+
+.oj3 .oj3-overview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "quick" "today";
+  gap: var(--oj-section-gap);
+  min-inline-size: 0;
+}
+
+.oj3 .oj3-overview-grid:has(.oj3-overview-connections) { grid-template-areas: "quick" "today" "connections"; }
+.oj3 .oj3-overview-grid > * { min-inline-size: 0; }
+.oj3 .oj3-overview-grid .oj3-card { block-size: 100%; margin: 0; }
+.oj3 .oj3-overview-quick { grid-area: quick; }
+.oj3 .oj3-overview-today { grid-area: today; container: companion-metrics / inline-size; }
+.oj3 .oj3-overview-connections { grid-area: connections; }
+.oj3 .oj3-overview-today .oj3-statgrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.oj3 .oj3-overview-today .oj3-statgrid > .oj3-stat:last-child { grid-column: auto; }
+
+.oj3[data-appearance="cyberpunk"] .oj3-overview-quick .oj3-quick-links {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.oj3[data-appearance="soft-gradient"] .oj3-overview-grid { max-inline-size: 43rem; margin-inline: auto; }
+
+@container companion-metrics (max-width: 420px) {
+  .oj3 .oj3-overview-today .oj3-statgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .oj3 .oj3-overview-today .oj3-statgrid > .oj3-stat:first-child { grid-column: 1 / -1; }
+}
+
+@container companion-metrics (max-width: 290px) {
+  .oj3 .oj3-overview-today .oj3-statgrid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@container companion-panel (min-width: 525px) {
+  .oj3:is([data-appearance="swiss"], [data-appearance="cyberpunk"], [data-appearance="isometric"]) .oj3-overview-grid {
+    grid-template-columns: minmax(0, var(--oj-overview-quick, 1fr)) minmax(0, var(--oj-overview-today, 1.35fr));
+    grid-template-areas: "quick today";
+  }
+  .oj3:is([data-appearance="swiss"], [data-appearance="cyberpunk"], [data-appearance="isometric"]) .oj3-overview-grid:has(.oj3-overview-connections) {
+    grid-template-areas: "quick today" "connections connections";
+  }
+  .oj3[data-appearance="swiss"] .oj3-overview-grid { --oj-overview-today: 1.6fr; }
+  .oj3[data-appearance="cyberpunk"] .oj3-overview-grid { --oj-overview-today: 1.18fr; }
+  .oj3[data-appearance="isometric"] .oj3-overview-grid { --oj-overview-today: 1.4fr; }
+}
+
+@container companion-panel (min-width: 660px) {
+  .oj3:is([data-appearance="glass"], [data-appearance="aurora"]) .oj3-overview-grid:has(.oj3-overview-connections) {
+    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+    grid-template-areas: "quick quick" "today connections";
+  }
+  .oj3[data-appearance="neumorphic"] .oj3-overview-grid:has(.oj3-overview-connections) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+    grid-template-areas: "quick today" "connections connections";
+  }
+  .oj3[data-appearance="neumorphic"] .oj3-overview-grid:has(.oj3-overview-connections) .oj3-overview-quick .oj3-quick-links {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container companion-panel (min-width: 761px) {
+  .oj3 .oj3-layout[data-has-subnav="true"] {
+    grid-template-columns: var(--oj-workspace-rail) minmax(0, 1fr);
+    gap: var(--oj-workspace-gap);
+  }
+}

@@ -2,7 +2,7 @@
  * this module never invokes a model and never reads a legacy file. */
 import {createHash,randomUUID} from 'node:crypto'
 import {NativeStore} from './store.mjs'
-import {NativeOutbox} from './outbox.mjs'
+import {NativeOutbox,storedNativeOutboxStatus} from './outbox.mjs'
 import {isPlainObject,stringifyJson} from './contracts.mjs'
 import {shanghaiTime} from '../policy.mjs'
 
@@ -76,13 +76,13 @@ export class NativeSharing{
     if(destination!=='owner')rows.push({role:'group',conversation_id:chatOf(sharing.group_recipient_uid?'group:'+sharing.group_recipient_uid:activity.group_conversations?.[0])})
     return rows
   }
-  async prepare(input,context={}){
+  async prepare(input,context={},prepareParent=prepare=>prepare()){
     fields(input.target,['via','bvid','destination','score','reason'])
     if(input.target.via!=='qq')throw new Error('QQ分享意图必须明确via=qq')
     if(typeof input.body!=='string'||!input.body.isWellFormed()||input.body.includes('\0')||input.body.length>1900)throw new Error('QQ视频分享文案需为完整且不超过1900字的文字')
     if(!this.qq?.prepare||!this.qq?.dispatch)throw new SharingPolicyError('QQ统一分享出口尚未就绪')
     const deliveries=this._destinations(input.target.destination??'owner')
-    const prepared=this.outbox.prepare({platform:'bilibili',kind:'bilibili.share',target:{...input.target,destination:input.target.destination??'owner'},body:input.body,idempotency_key:input.idempotency_key,source_evidence_id:input.source_evidence_id,not_before:input.not_before,approval:'required'})
+    const prepared=prepareParent(()=>this.outbox.prepare({platform:'bilibili',kind:'bilibili.share',target:{...input.target,destination:input.target.destination??'owner'},body:input.body,idempotency_key:input.idempotency_key,source_evidence_id:input.source_evidence_id,not_before:input.not_before,approval:'required'}))
     let parent=this.decorate(prepared.action,context)
     if(parent.metadata.sharing.child_ids.length)return {...prepared,action:parent}
     const children=[]
@@ -186,7 +186,7 @@ export class NativeSharing{
       parent=this.outbox.get(id,{internal:true});const children=parent.metadata.sharing.child_ids.map(child_id=>this.outbox.get(child_id)),all=children.length>0&&children.every(success),unknown=children.some(child=>!child||['unknown','leased','submitting'].includes(child.status)),blocked=error?.native_action_outcome==='blocked'||children.some(child=>['blocked','cancelled','expired'].includes(child?.status)),next=children.filter(child=>child?.status==='queued').reduce((min,child)=>Math.min(min,child.not_before??this._now()),Infinity)
       const detail=error?.message??children.find(child=>child?.status!=='confirmed'&&child?.metadata.last_detail)?.metadata.last_detail??''
       const status=all?'completed':unknown?'unknown':blocked?'blocked':'queued',receipt={source:'native_share_receipts',children:children.filter(Boolean).map(child=>({action_id:child.id,status:child.status,...(success(child)?{server_receipt:child.receipt}:{})})),published_count:children.filter(success).length},metadata={...parent.metadata,lease_token:'',lease_until:0,last_detail:detail,sharing:{...parent.metadata.sharing,last_reconciled_at:this._now()}}
-      this.store.db.prepare('UPDATE actions SET status=?,receipt_json=?,metadata_json=?,updated_at=?,not_before=? WHERE id=?').run(status,encode(receipt),encode(metadata),this._now(),validTime(error?.not_before)?error.not_before:Number.isFinite(next)?next:this._now()+60000,id)
+      this.store.db.prepare('UPDATE actions SET status=?,receipt_json=?,metadata_json=?,updated_at=?,not_before=? WHERE id=?').run(storedNativeOutboxStatus(status,metadata),encode(receipt),encode(metadata),this._now(),validTime(error?.not_before)?error.not_before:Number.isFinite(next)?next:this._now()+60000,id)
       this.store.appendJournalEvent({event_key:'sharing:result:'+id+':'+lease.lease_token,event_type:'log',platform:'bilibili',direction:'internal',status:status==='completed'?'recorded':status,visibility:'owner',text:detail,ref:parent.target.bvid,source_at:this._now(),source_type:'native_sharing',metadata:{subtype:'share_intent_result',intent_id:id,child_action_ids:parent.metadata.sharing.child_ids,published_count:receipt.published_count,outcome:status,no_parent_server_receipt:true}})
     })
     return this._result(id)

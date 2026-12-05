@@ -6,6 +6,7 @@ import path from 'node:path'
 import {HORMONE_DEFAULTS} from './hormone.mjs'
 import {LEARNING_LOOP_DEFAULTS,freshLearningLoopState} from './learning-loop.mjs'
 import {sameNativeWorkspace} from './resources.mjs'
+import {seedFreshOptionalModules} from './channel-modules.mjs'
 
 export const NATIVE_HOME_WORKSPACE_ID='workspace:main'
 export const NATIVE_HOME_WORKSPACE_TITLE='欧鲸鲸的家'
@@ -87,7 +88,7 @@ export function nativeDefaultDocuments({owner_entity_id}={}){
     nativeHomeWorkspaceBinding(),
   ]
 }
-export function initNativeDefaults(store,{now=store?.now?.(),owner}={}){
+export function initNativeDefaults(store,{now=store?.now?.(),owner,optionalModules=false}={}){
   if(!(store instanceof NativeStore)||store.readOnly||!Number.isSafeInteger(now)||now<0)throw new Error('新安装默认值需要明确可写原生库和时间')
   if(store.getDocument('settings'))return {initialized:false,status:'already_initialized'}
   const dataTables=NATIVE_TABLES.filter(table=>table!=='schema_meta');if(dataTables.some(table=>store.db.prepare('SELECT COUNT(*) AS n FROM '+table).get().n>0))throw new Error('原生库已有部分资料，需显式恢复或迁移；不以默认稿覆盖')
@@ -98,6 +99,7 @@ export function initNativeDefaults(store,{now=store?.now?.(),owner}={}){
     if(owner){store.createEntity({id:owner.id,kind:'person',display_name:owner.display_name,metadata:{owner_confirmed:true,confirmed_by:'explicit_native_installation'}});for(const row of owner.identities??[]){if(!isPlainObject(row)||Object.keys(row).some(key=>!['namespace','platform_uid','display_name'].includes(key)))throw new Error('主人身份字段无效');store.upsertPlatformIdentity({...row,entity_id:owner.id,role:'owner'})}}
     for(const platform of ['qq','bilibili','tieba'])store.createEntity({id:'account-'+platform,kind:'account',display_name:platform+'待绑定账号'})
     for(const row of profiles)store.putPersonaProfile({...row,created_at:now,updated_at:now});for(const doc of docs)store.putDocument(doc)
+    if(optionalModules)seedFreshOptionalModules(store)
     return {initialized:true,profiles:profiles.length,documents:docs.length,channels_enabled:false,budget:{daily_wake_limit:18,daily_token_limit:300000},owner_bound:!!owner}
   })
 }

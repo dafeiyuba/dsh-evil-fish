@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import {NativeStore} from './store.mjs'
+import {NATIVE_OUTBOX_STATUS_SQL} from './outbox.mjs'
 import {canonicalBar} from './tieba-atmosphere.mjs'
 
 const hash=value=>createHash('sha256').update(value).digest('hex')
@@ -47,7 +48,7 @@ export class NativeRoundPolicy{
   hasTopicReply(thread_id,except=''){
     return !!this.store.db.prepare(`SELECT 1 FROM actions WHERE platform='tieba' AND kind='tieba.reply' AND id<>?
       AND json_extract(target_json,'$.thread_id')=? AND coalesce(json_extract(target_json,'$.post_id'),'')=''
-      AND (status IN ('queued','leased','submitting','confirmed','unknown') OR json_extract(metadata_json,'$.network_started')=1) LIMIT 1`).get(except,thread_id)
+      AND ((${NATIVE_OUTBOX_STATUS_SQL}) IN ('queued','leased','submitting','confirmed','unknown') OR json_extract(metadata_json,'$.network_started')=1) LIMIT 1`).get(except,thread_id)
   }
   markRead(scope,resource_id,bar,{verifiedTopic=false}={}){
     const focused=this.bar(scope),replyEach=verifiedTopic&&this.replyEachRead(scope,bar)
@@ -94,7 +95,8 @@ export class NativeRoundPolicy{
       if(this.hasTopicReply(action.target.thread_id,action.id))throw new Error('该帖已有一条普通回帖或正在发送')
       if(!this.requiresTopicReply(scope,action.target.thread_id))throw new Error('逐帖回帖须先核对本轮帖子正文')
     }
-    const occupied=this.store.db.prepare("SELECT id,platform,kind,status,target_json,metadata_json FROM actions WHERE platform=? AND id<>? AND json_extract(metadata_json,'$.prepared_in.round_id')=?").all(this.platform,action.id,scope)
+    const occupied=this.store.db.prepare(`SELECT id,platform,kind,(${NATIVE_OUTBOX_STATUS_SQL}) AS status,target_json,metadata_json
+      FROM actions WHERE platform=? AND id<>? AND json_extract(metadata_json,'$.prepared_in.round_id')=?`).all(this.platform,action.id,scope)
       .filter(row=>comment({...row,target:JSON.parse(row.target_json)})&&(['queued','leased','submitting','confirmed','unknown'].includes(row.status)||JSON.parse(row.metadata_json).network_started===true))
     const limits=this.limits(scope)
     if(occupied.length>=limits.reply)throw new Error('本轮评论总上限已达到，普通评论和回复合计')

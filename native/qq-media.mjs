@@ -109,8 +109,8 @@ export class NativeQQMedia {
     if(image&&!imageType(bytes))throw new Error('媒体不是已验证图片')
     return {...value,bytes,media_type:row.media_type}
   }
-  async resolve(ref,{call,settings={},official_tencent_media=false}){
-    this.ready();let file=ref.file??'',url=ref.url,media_type='application/octet-stream',bytes,cache_source=false
+  async resolve(ref,{call,settings={},official_tencent_media=false,assertActive=()=>{}}){
+    assertActive();this.ready();let file=ref.file??'',url=ref.url,media_type='application/octet-stream',bytes,cache_source=false
     const max_bytes=Math.max(1,settings.inbound_file_max_bytes||20*1024*1024)
     if(file.startsWith('base64://'))bytes=boundedBase64(file.slice(9),max_bytes)
     else if(ref.kind==='image'?opaqueMediaFile(file):!url&&file&&!file.startsWith('file:')&&!file.startsWith('/')){
@@ -123,6 +123,7 @@ export class NativeQQMedia {
       else if(ref.kind==='image'&&typeof data?.file==='string'&&data.file.startsWith('/')&&this.bridge_cache_reader){const cached=await this.bridge_cache_reader({bridge_file:data.file,kind:'image',max_bytes});if(!(cached?.bytes instanceof Uint8Array))throw new Error('OneBot缓存未返回可核验的真实图片字节');bytes=Buffer.from(cached.bytes);cache_source=true}
     }
     if(!bytes&&url){
+      assertActive()
       const downloaded=await this.download({url,max_bytes,allow_private_hosts:!official_tencent_media&&settings.allow_private_hosts===true,...(official_tencent_media?{official_tencent_media:true}:{})})
       bytes=downloaded.bytes;media_type=downloaded.media_type
     }
@@ -131,12 +132,14 @@ export class NativeQQMedia {
     media_type=mediaType(bytes,ref.kind,media_type)
     if(ref.kind==='image'&&!media_type)throw new Error('图片格式未通过验证')
     const derivative=ref.kind==='image'?await shrinkQQImage(bytes,settings.inbound_image_max_px??2048):null
+    assertActive()
     const original=await this.put(bytes,{kind:ref.kind,media_type,source_ref:cache_source?'qq:onebot-image-cache':url??'',visibility:'conversation'})
     let asset=original
     if(ref.kind==='image'){
       if(derivative){asset=await this.put(derivative.bytes,{kind:'image',media_type:derivative.media_type,visibility:'conversation'});const relation='relation:'+hash(Buffer.from(asset.id+'\0derived_from\0'+original.id));this.store.db.prepare("INSERT OR IGNORE INTO relations(id,subject_kind,subject_id,relation,object_kind,object_id,created_at,metadata_json) VALUES(?,'asset',?,'derived_from','asset',?,?,'{}')").run(relation,asset.id,original.id,this.store.now())}
     }
     let transcript
+    assertActive()
     if(ref.kind==='voice'&&settings.stt_enabled!==false&&this.transcriber){let timer;const controller=new AbortController();try{transcript=await Promise.race([Promise.resolve(this.transcriber({asset_ref:asset.id,bytes,signal:controller.signal,settings:{engine:settings.stt_engine,model:settings.stt_model,timeout_ms:settings.stt_timeout_ms??60000,command_ref:settings.stt_command_ref,interpreter_ref:settings.interpreter_ref,args:settings.stt_args??[]}})),new Promise(resolve=>{timer=setTimeout(()=>{controller.abort();resolve(undefined)},settings.stt_timeout_ms??60000)})])}catch{}finally{clearTimeout(timer)}}
     return {asset_ref:asset.id,kind:ref.kind,...(original.id!==asset.id?{original_asset_ref:original.id}:{}),...(typeof transcript==='string'?{transcript:transcript.slice(0,16000)}:{})}
   }

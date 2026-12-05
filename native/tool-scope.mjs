@@ -1,9 +1,10 @@
-import {nativeReadParameters,nativeReadDescription} from './read-contracts.mjs'
+import {nativeReadParameters,nativeReadDescription,nativeAutonomousPublicReadParameters} from './read-contracts.mjs'
 import {compactNativeReadParameters} from './tool-schema-projection.mjs'
 import {isPlainObject} from './contracts.mjs'
 import {TIEBA_REPLY_INTENTS,TIEBA_REPLY_INTENT_GUIDE} from './tieba-target.mjs'
 
 const platforms=new Set(['qq','tieba','bilibili'])
+const tiebaTools=new Set(['companion_participation','companion_rounds'])
 const common='统一社交动作。明确执行用mode=go，dry只预览；unknown不重发，以confirmed回执确认。'
 const descriptions={
   qq:'QQ发送kind=qq.send、target.conversation_id=group:群号或private:QQ号、body正文。当前会话最终文字自动投递时，不用发送工具重复同一段。禁言qq.mute、解禁qq.unmute用target={conversation_id:"group:群号",member_uid:"完整成员QQ",duration_seconds:秒数}，body空；唯一允许群可省略群号，优先companion_read moderation_target解析本轮真实管理员指令，返回目标和时长；唯一近似昵称可用，重名才确认。未写时长使用默认值，解禁0；不从引用借管理权限。qq.profile仅在原设置授权下修改资料。',
@@ -23,12 +24,42 @@ function incomingActionDescription(platform,kinds){
   return '本轮只回应原对象和原位置。'+(kinds.includes('tieba.reply')?'tieba.reply：target照抄bar/thread_id/post_id及存在的sub_reply_id/reply_uid，不改发新楼；表情填target.emotes，收藏图片填target.asset_ids；表情每条最多3个、收藏图最多1张；已列出的可用候选直接引用，其他候选再查emotes/images。'+TIEBA_REPLY_INTENT_GUIDE:'')+(kinds.includes('tieba.message')?'tieba.message：target照抄recipient_uid/conversation_id=dm:同一UID，只回原私信，不公开发帖或联系其他人。':'')+finish
 }
 
+export function moduleToolPlatform(name){
+  if(name.startsWith('qq_'))return 'qq'
+  if(name.startsWith('companion_tieba_')||tiebaTools.has(name))return 'tieba'
+  if(name==='companion_sharing')return 'bilibili'
+}
+
+function scopeUnboundChannelTools(tools,enabled){
+  if(!enabled||enabled.size===platforms.size)return tools
+  const readable=['system',...enabled]
+  return tools.flatMap(tool=>{
+    if(tool.name==='companion_read')return [{...tool,description:nativeReadDescription(readable),parameters:compactNativeReadParameters(nativeReadParameters(readable))}]
+    if(tool.name!=='companion_action')return [tool]
+    if(!enabled.size)return []
+    const property=tool.parameters.properties.kind
+    const kinds=property.enum.filter(kind=>enabled.has(kind.split('.')[0]))
+    const description=common+[...enabled].map(platform=>descriptions[platform]).join(' ')
+    return [{...tool,description,parameters:{...tool.parameters,properties:{...tool.parameters.properties,kind:{...property,enum:kinds}}}}]
+  })
+}
+
 /** Presentation only: executors, guards, limits and receipts remain unchanged. */
-export function scopeNativeToolDefinitions(tools,platform,profile){
+export function scopeNativeToolDefinitions(tools,platform,profile,enabledChannels,publicReadPlatforms=[]){
+  const enabled=Array.isArray(enabledChannels)?new Set(enabledChannels.filter(channel=>platforms.has(channel))):null
   tools=tools.filter(tool=>tool.name!=='companion_people_summary'||isPlainObject(profile)&&profile.people_maintenance===true)
-  if(!platforms.has(platform))return tools
+  if(enabled)tools=tools.filter(tool=>{
+    const dependency=moduleToolPlatform(tool.name)
+    return !dependency||enabled.has(dependency)
+  })
+  if(!platforms.has(platform))return scopeUnboundChannelTools(tools,enabled)
+  if(enabled&&!enabled.has(platform))return tools.filter(tool=>!['companion_read','companion_action'].includes(tool.name))
   return tools.filter(tool=>!(platform!=='qq'&&tool.name.startsWith('qq_'))&&!(platform!=='bilibili'&&tool.name==='companion_sharing')&&!(platform!=='tieba'&&['companion_participation','companion_tieba_signature'].includes(tool.name))).map(tool=>{
-    if(tool.name==='companion_read')return {...tool,description:nativeReadDescription(platform),parameters:compactNativeReadParameters(nativeReadParameters(platform))}
+    if(tool.name==='companion_read'){
+      const publicRead=publicReadPlatforms.length?' 自主活动如确实需要其他平台的公开资料，先用 companion_channel_decision 为当前原事件保存 read，再用此工具列出的检索；搜索词只写能公开检索的主题。另行决定要行动时先保存 act，仍沿用当前原事件及原渠道。':''
+      const origin=compactNativeReadParameters(nativeReadParameters(platform))
+      return {...tool,description:nativeReadDescription(platform)+publicRead,parameters:nativeAutonomousPublicReadParameters(origin,publicReadPlatforms)}
+    }
     if(tool.name==='companion_persona')return {...tool,parameters:{...tool.parameters,properties:{platform:{type:'string',enum:[platform]}}}}
     if(tool.name!=='companion_action'||!Array.isArray(tool.parameters?.properties?.kind?.enum))return tool
     const available=tool.parameters.properties.kind.enum.filter(kind=>kind.startsWith(platform+'.')),incoming=incomingActionKinds(profile,platform,available)

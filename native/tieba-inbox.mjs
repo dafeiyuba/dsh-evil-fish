@@ -16,7 +16,7 @@ export function normalizeTiebaDirect(row){
   return {message_id,from_uid,to_uid,type,text:type===1?bounded(row.content??row.text,16000):'',source_at}
 }
 export class NativeTiebaInbox{
-  constructor(service,{im_factory=options=>new TiebaImConnection(options)}={}){this.service=service;this.imFactory=im_factory;this.memory=service.memory??new NativeMemory(service.store,{now:service.now});this.flight=null;this.connection=null;this.closed=false}
+  constructor(service,{im_factory=options=>new TiebaImConnection(options)}={}){this.service=service;this.imFactory=im_factory;this.memory=service.memory??new NativeMemory(service.store,{now:service.now});this.flight=null;this.connection=null}
   get store(){return this.service.store}
   settings(){return this.service._settings().config.inbox??{}}
   replyPaused(uid,sourceAt){return tiebaReplyPaused(this.service._settings().config,uid,this.service._now(),sourceAt)}
@@ -40,16 +40,20 @@ export class NativeTiebaInbox{
     return {platform:'tieba',visibility:'owner',items:rows.slice(0,limit),model_calls:0}
   }
   async connect(){
-    const s=this.service;if(!this.authAllowed())throw new TiebaError('官方旧版IM首次认证不使用TLS，等待主人明确授权','legacy_im_auth_required')
+    const s=this.service;s._enabled();if(!this.authAllowed())throw new TiebaError('官方旧版IM首次认证不使用TLS，等待主人明确授权','legacy_im_auth_required')
     const cred=await s._credential(),account=await s._self(cred),expected=this.store.listPlatformIdentities({namespace:'tieba',role:'account',entity_id:s._settings().value.account_entity_id,limit:10});if(!expected.some(row=>row.platform_uid===account.uid))throw new TiebaError('私信登录身份与绑定账号不一致','account_mismatch')
-    const scope=hash(cred.header);if(this.connection?.closed||this.connectionScope!==scope){this.connection?.close();this.connection=this.imFactory({allow_legacy_auth:true});this.connectionScope=scope;this.connectionCredentialRef=cred.secret_ref}
-    await this.connection.connect({bduss:cred.bduss,uid:account.uid,before_auth:()=>{s._enabled();if(s._settings().value.credential_ref!==cred.secret_ref)throw new TiebaError('私信账号绑定已变化','account_changed');if(!this.authAllowed())throw new TiebaError('私信认证授权已关闭','permission_denied')}});return {connection:this.connection,account}
+    s._enabled()
+    const scope=hash(cred.header);if(!this.connection||this.connection.closed||this.connectionScope!==scope){this.connection?.close();this.connection=this.imFactory({allow_legacy_auth:true});this.connectionScope=scope;this.connectionCredentialRef=cred.secret_ref}
+    const connection=this.connection
+    await connection.connect({bduss:cred.bduss,uid:account.uid,before_auth:()=>{s._enabled();if(s._settings().value.credential_ref!==cred.secret_ref)throw new TiebaError('私信账号绑定已变化','account_changed');if(!this.authAllowed())throw new TiebaError('私信认证授权已关闭','permission_denied')}})
+    s._enabled();if(this.connection!==connection)throw new TiebaError('私信连接已变化','account_changed')
+    return {connection,account}
   }
   async history({talker_uid,limit=20}={},context={}){
     talker_uid=tiebaId(talker_uid);if(this.settings().authorized_peer_uids?.length&&!this.settings().authorized_peer_uids.includes(talker_uid))throw new TiebaError('本次私信授权未包含此对象','permission_denied');if(!manager(context)&&!(context.platform==='tieba'&&context.conversation_id==='dm:'+talker_uid))throw new TiebaError('只能读取当前可信贴吧私信会话','permission_denied')
     if(!Number.isSafeInteger(limit)||limit<1||limit>30)throw new TiebaError('私信历史上限应为1—30','invalid_input')
     let rows
-    if(this.authAllowed()){const {connection,account}=await this.connect(),groups=connection.account?.groups?.filter(x=>x.type===6)??[];rows=[];for(const group of groups)rows.push(...decodeImHistory(await connection.request(202003,encodeImHistory(group.group_id)),account.uid));const outgoing=this.store.db.prepare("SELECT CAST(body AS BLOB) body_bytes,receipt_json,updated_at FROM actions WHERE platform='tieba' AND kind='tieba.message' AND status='confirmed' AND json_extract(target_json,'$.recipient_uid')=? ORDER BY updated_at DESC LIMIT 30").all(talker_uid);for(const row of outgoing){const receipt=JSON.parse(row.receipt_json);if(receipt.server_id)rows.push({message_id:receipt.server_id,from_uid:account.uid,to_uid:talker_uid,type:1,text:Buffer.from(row.body_bytes).toString('utf8'),source_at:row.updated_at})}}
+    if(this.authAllowed()){const {connection,account}=await this.connect(),groups=connection.account?.groups?.filter(x=>x.type===6)??[];rows=[];for(const group of groups){this.service._enabled();rows.push(...decodeImHistory(await connection.request(202003,encodeImHistory(group.group_id),{before_send:()=>this.service._enabled()}),account.uid))}const outgoing=this.store.db.prepare("SELECT CAST(body AS BLOB) body_bytes,receipt_json,updated_at FROM actions WHERE platform='tieba' AND kind='tieba.message' AND status='confirmed' AND json_extract(target_json,'$.recipient_uid')=? ORDER BY updated_at DESC LIMIT 30").all(talker_uid);for(const row of outgoing){const receipt=JSON.parse(row.receipt_json);if(receipt.server_id)rows.push({message_id:receipt.server_id,from_uid:account.uid,to_uid:talker_uid,type:1,text:Buffer.from(row.body_bytes).toString('utf8'),source_at:row.updated_at})}}
     else{const r=await this.json('getMsg',{chatUid:talker_uid,lastMsgId:0},true);if(!Array.isArray(r.data))throw new TiebaError('网页私信历史已停用，需完成私信IM接入后读取','im_unavailable');rows=r.data.map(normalizeTiebaDirect)}
     rows=rows.filter(x=>x.from_uid===talker_uid||x.to_uid===talker_uid).sort((a,b)=>BigInt(a.message_id)<BigInt(b.message_id)?-1:BigInt(a.message_id)>BigInt(b.message_id)?1:0)
     rows=rows.map(row=>({...row,text:bounded(row.text,16000)}))
@@ -120,5 +124,5 @@ export class NativeTiebaInbox{
     }catch(error){const explicit=error?.code==='im_rejected',message=error instanceof TiebaError?error.message:'贴吧私信连接或响应未完成';return {outcome:started&&!explicit?'unknown':'blocked',detail:message,...(explicit?{proof:{accepted:false,rejected:true,source:'server_receipt',code:error.server_code}}:error?.observed?{proof:{source:'server_receipt',accepted:false,unconfirmed:true,...error.observed}}:{})}}
     finally{if(owns)s.inflight.delete(action.id)}
   }
-  close(){this.closed=true;this.connection?.close()}
+  disconnect(){const connection=this.connection;this.connection=null;this.connectionScope=undefined;this.connectionCredentialRef=undefined;connection?.close()}
 }

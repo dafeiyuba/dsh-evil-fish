@@ -1,0 +1,161 @@
+.oj3[data-appearance="soft-gradient"] {
+  --oj-soft-page: #f4f1fc;
+  --oj-soft-ink: #403c59;
+  --oj-soft-shade: #eee9f7;
+  --oj-soft-lilac: #bd9ed5;
+  --oj-soft-shadow: 0 24px 64px rgba(97, 80, 150, .12);
+  --oj-border: #dcd4e8;
+  --oj-muted: #66617e;
+  --oj-brand: #6c61af;
+  --oj-bg: #fffeff;
+  color: var(--oj-soft-ink);
+  color-scheme: light;
+  padding: clamp(16px, 3.8cqi, 35px);
+  border-radius: 29px;
+  background:
+    radial-gradient(ellipse 69% 460px at 95% 7%, #d4e7fb, #b8d6ec73 42%, transparent 82%),
+    radial-gradient(ellipse 74% 440px at 2% min(76%, 35rem), #f5ccdf, #fadce9a3 45%, transparent 90%),
+    var(--oj-soft-page);
+}
+
+.oj3[data-appearance="soft-gradient"] .oj3-head {
+  position: relative;
+  isolation: isolate;
+  justify-content: space-between;
+  align-items: flex-start;
+  min-block-size: clamp(138px, 25cqi, 198px);
+  margin-block-end: 19px;
+  padding: clamp(14px, 2.6cqi, 23px) clamp(10px, 3cqi, 26px) 16px;
+}
+.oj3[data-appearance="soft-gradient"] .oj3-identity {
+  align-self: flex-end;
+  padding-block-end: 5px;
+}
+.oj3[data-appearance="soft-gradient"] .oj3-head h2 {
+  font: 500 clamp(33px, 7.6cqi, 62px)/1.03 Georgia, "Songti SC", "Noto Serif CJK SC", SimSun, serif;
+  letter-spacing: -.055em;
+}
+.oj3[data-appearance="soft-gradient"] .oj3-head::before,
+.oj3[data-appearance="soft-gradient"] .oj3-head::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset-inline-end: clamp(14px, 7cqi, 56px);
+  inset-block-end: clamp(9px, 2.5cqi, 22px);
+  inline-size: clamp(49px, 15cqi, 126px);
+  aspect-ratio: 1;
+  pointer-events: none;
+}
+.oj3[data-appearance="soft-gradient"] .oj3-head::before {
+  transform: translate(7%, 11%) scale(1.12);
+  border-radius: 50%;
+  background: radial-gradient(ellipse at 47% 43%, rgba(144, 128, 178, .34), transparent 68%);
+}
+.oj3[data-appearance="soft-gradient"] .oj3-head::after {
+  transform: rotate(-11deg);
+  border-radius: 50%;
+  background: repeating-conic-gradient(from 4deg, var(--oj-soft-lilac) 0deg 4.5deg, transparent 4.5deg 22.5deg);
+}
+
+.oj3[data-appearance="soft-gradient"] .oj3-nav {
+  gap: 5px;
+  margin-block-end: 21px;
+  padding: 0 0 9px;
+  border: 0;
+  border-block-end: 1px solid var(--oj-border);
+  border-radius: 0;
+  background: transparent;
+}
+.oj3[data-appearance="soft-gradient"] :is(.oj3-tab, .oj3-subtab) {
+  border: 0;
+  border-radius: 999px;
+  color: var(--oj-muted);
+  white-space: normal;
+}
+.oj3[data-appearance="soft-gradient"] :is(.oj3-tab, .oj3-subtab):hover:not(:disabled) {
+  color: var(--oj-soft-ink);
+  background: #e7dfef;
+}
+.oj3[data-appearance="soft-gradient"] :is(.oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true]) {
+  color: #504482;
+  background: #e7e0f3;
+  font-weight: 650;
+}
+
+.oj3[data-appearance="soft-gradient"] .oj3-card {
+  margin-block-end: 18px;
+  padding: clamp(17px, 3.5cqi, 29px);
+  border: 1px solid #e5dced;
+  border-radius: clamp(20px, 4cqi, 26px);
+  background: var(--oj-bg);
+  box-shadow: var(--oj-soft-shadow);
+}
+.oj3[data-appearance="soft-gradient"] .oj3-card > h3 {
+  margin-block-end: 14px;
+  color: var(--oj-soft-ink);
+  font: 500 clamp(18px, 3.4cqi, 23px)/1.22 Georgia, "Songti SC", "Noto Serif CJK SC", SimSun, serif;
+  letter-spacing: -.025em;
+}
+.oj3[data-appearance="soft-gradient"] :is(.oj3-field, .oj3-btn, .oj3-setting-help-button, .oj3-setting-fold, .oj3-task-result, .oj3-learning-card, .oj3-gallery-item, .oj3-gallery-preview, .oj3-setting-help-text) {
+  color: inherit;
+  background: #f8f5fc;
+  border-color: var(--oj-border);
+}
+.oj3[data-appearance="soft-gradient"] :is(.oj3-btn, .oj3-field:not(textarea)) { border-radius: 999px; }
+.oj3[data-appearance="soft-gradient"] :is(textarea.oj3-field, .oj3-setting-fold, .oj3-task-result, .oj3-learning-card, .oj3-gallery-item, .oj3-setting-help-text) { border-radius: 14px; }
+.oj3[data-appearance="soft-gradient"] .oj3-btn:hover:not(:disabled) { background: #eae3f5; }
+.oj3[data-appearance="soft-gradient"] .oj3-primary {
+  color: #fff;
+  border-color: transparent;
+  background: var(--oj-brand);
+}
+.oj3[data-appearance="soft-gradient"] .oj3-primary:hover:not(:disabled) { background: #5b509c; }
+.oj3[data-appearance="soft-gradient"] :is(.oj3-btn[aria-pressed=true], .oj3-reply-like[aria-pressed=true]) {
+  color: #504482;
+  border-color: #ad9fcc;
+  background: #e9e2f5;
+}
+.oj3[data-appearance="soft-gradient"] :is(.oj3-stat, .oj3-note, .oj3-badge, .oj3-recent-source, .oj3-gallery-image) {
+  background: var(--oj-soft-shade);
+}
+.oj3[data-appearance="soft-gradient"] :is(.oj3-stat, .oj3-note, .oj3-recent-source) { border-radius: 15px; }
+.oj3[data-appearance="soft-gradient"] .oj3-progress { background: #ded6ec; }
+.oj3[data-appearance="soft-gradient"] :is(.oj3-success, .oj3-activity-state[data-tone=success], .oj3-learning-card .oj3-learning-status[data-status=active]) { color: #285d4d; }
+.oj3[data-appearance="soft-gradient"] .oj3-activity-state[data-tone=success] { background: #e3f2eb; }
+.oj3[data-appearance="soft-gradient"] .oj3-activity-state[data-tone=warning] { color: #724e26; background: #f9eee1; }
+.oj3[data-appearance="soft-gradient"] .oj3-error { color: #8d344b; background: #faeaf1; }
+.oj3[data-appearance="soft-gradient"] :is(button, input, textarea, select, summary, a):focus-visible {
+  outline: 2px solid var(--oj-brand);
+  outline-offset: 3px;
+}
+
+@container companion-panel (max-width: 460px) {
+  .oj3[data-appearance="soft-gradient"] .oj3-head {
+    flex-wrap: wrap;
+    min-block-size: 125px;
+    padding-block: 8px 9px;
+    padding-inline-end: 0;
+  }
+  .oj3[data-appearance="soft-gradient"] .oj3-identity {
+    flex-basis: 100%;
+    padding-block-start: 13px;
+    padding-inline-end: 76px;
+  }
+  .oj3[data-appearance="soft-gradient"] .oj3-head::before,
+  .oj3[data-appearance="soft-gradient"] .oj3-head::after { inset-block-end: auto; inset-block-start: 5px; }
+  .oj3[data-appearance="soft-gradient"] .oj3-head-actions { margin-block-start: 4px; }
+  .oj3[data-appearance="soft-gradient"] .oj3-nav { margin-block-end: 16px; }
+}
+
+@media (forced-colors: active) {
+  .oj3[data-appearance="soft-gradient"] :is(.oj3-card, .oj3-btn, .oj3-field, .oj3-tab, .oj3-subtab),
+  .oj3[data-appearance="soft-gradient"] { color: CanvasText; border-color: CanvasText; background: Canvas; box-shadow: none; }
+  .oj3[data-appearance="soft-gradient"] .oj3-head::before,
+  .oj3[data-appearance="soft-gradient"] .oj3-head::after { display: none; }
+  .oj3[data-appearance="soft-gradient"] :is(.oj3-primary, .oj3-tab[aria-selected=true], .oj3-subtab[aria-selected=true], .oj3-btn[aria-pressed=true]) {
+    color: HighlightText;
+    background: Highlight;
+    outline: 1px solid Highlight;
+  }
+  .oj3[data-appearance="soft-gradient"] :is(button, input, textarea, select, summary, a):focus-visible { outline: 2px solid Highlight; outline-offset: 3px; }
+}

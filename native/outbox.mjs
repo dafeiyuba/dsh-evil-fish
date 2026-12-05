@@ -25,7 +25,26 @@ function targetOf(input) {
   return target
 }
 const SELECT = 'SELECT actions.*,CAST(body AS BLOB) AS body_bytes FROM actions'
+// Use for application reads; physical rows must remain blocked to old senders.
+export const NATIVE_OUTBOX_STATUS_SQL = "CASE WHEN status='blocked' AND json_extract(metadata_json,'$.workflow_channel_action')=1 AND json_extract(metadata_json,'$.workflow_pending') IN ('draft','queued') THEN json_extract(metadata_json,'$.workflow_pending') ELSE status END"
 const PUBLIC_KINDS = new Set(['tieba.reply','tieba.post','bilibili.comment','bilibili.reply','bilibili.dynamic'])
+const workflowApprovals=new WeakMap()
+
+export function configureNativeWorkflowApprovals(store,load){
+  if(!(store instanceof NativeStore)||typeof load!=='function')throw new TypeError('受控审批存储无效')
+  workflowApprovals.set(store,load)
+}
+
+export function storedNativeOutboxStatus(status,metadata){
+  // The old executor understands blocked actions. Park a workflow draft or
+  // queue entry there so a downgrade cannot claim it without the new gate.
+  delete metadata.workflow_pending
+  if(metadata.workflow_channel_action===true&&['draft','queued'].includes(status)){
+    metadata.workflow_pending=status
+    return 'blocked'
+  }
+  return status
+}
 /** Host-owned lease identity only. No caller/model-supplied PID is accepted. */
 export function nativeProcessLeaseOwner(store){
   const lease=store.getDocument('runtime-lease:channels')
@@ -37,16 +56,19 @@ export function actionVisibility(action) {
   if(privateBili&&!/^dm:[0-9]+$/.test(conversation))throw new Error('私信必须明确dm:完整UID会话')
   return {conversation_id:conversation,visibility:privateBili?'conversation':action.status==='confirmed'&&PUBLIC_KINDS.has(action.kind)?'public':conversation?'conversation':'owner'}
 }
-function project(row, internal = false) {
+function project(row, internal = false, approvals) {
   if (!row) return null
   const metadata = JSON.parse(row.metadata_json)
+  const controlled=metadata.workflow_channel_action===true
+  const status=controlled&&row.status==='blocked'&&['draft','queued'].includes(metadata.workflow_pending)?metadata.workflow_pending:row.status
+  const approval_token=internal&&controlled?(approvals?.()?.channelApproval({action_id:row.id,platform:row.platform,request_digest:row.request_digest})??''):row.approval_token
   if (!internal) { delete metadata.lease_token; delete metadata.lease_until; delete metadata.lease_owner_pid; delete metadata.lease_owner_holder_id }
   return { id: row.id, platform: row.platform, kind: row.kind, target: JSON.parse(row.target_json),
     body: Buffer.from(row.body_bytes).toString('utf8'), body_digest: row.body_digest, request_digest: row.request_digest,
-    status: row.status, receipt: JSON.parse(row.receipt_json), source_evidence_id: row.source_evidence_id,
+    status, receipt: JSON.parse(row.receipt_json), source_evidence_id: row.source_evidence_id,
     created_at: row.created_at, updated_at: row.updated_at, not_before: row.not_before,
     submitted_at: row.submitted_at, confirmed_at: row.confirmed_at, metadata,
-    ...(internal ? { approval_token: row.approval_token } : {}) }
+    ...(internal ? { approval_token } : {}) }
 }
 
 /** Native persisted action lifecycle; this service never sends a network request. */
@@ -56,13 +78,22 @@ export class NativeOutbox {
     this.store = store; this.now = now
   }
   _now() { const value = this.now(); if (!Number.isSafeInteger(value) || value < 0) throw new Error('动作时钟无效'); return value }
-  get(id, { internal = false } = {}) { return project(this.store.db.prepare(SELECT + ' WHERE id=?').get(id), internal) }
+  get(id, { internal = false } = {}) { return project(this.store.db.prepare(SELECT + ' WHERE id=?').get(id),internal,workflowApprovals.get(this.store)) }
+  _workflowApprovals(){return workflowApprovals.get(this.store)?.()}
+  workflowApprovalsAvailable(){
+    try{return !!this._workflowApprovals()}catch{return false}
+  }
+  _storeWorkflowApproval(action_id,platform,request_digest,authorization){
+    const approvals=this._workflowApprovals()
+    if(!approvals)throw new Error('受控动作的审批存储未启用')
+    return approvals.storeChannelApproval({action_id,platform,request_digest},authorization)
+  }
   getByIdempotencyKey(platform,key){return this.get(idOf(platform+'\0'+key))}
   list({ platform, status, limit = 100 } = {}) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error('动作数量无效')
     const conditions = [], args = []
     if (platform !== undefined) { conditions.push('platform=?'); args.push(platform) }
-    if (status !== undefined) { conditions.push('status=?'); args.push(status) }
+    if (status !== undefined) { conditions.push('('+NATIVE_OUTBOX_STATUS_SQL+')=?'); args.push(status) }
     return this.store.db.prepare(SELECT + (conditions.length ? ' WHERE ' + conditions.join(' AND ') : '') + ' ORDER BY created_at,id LIMIT ?').all(...args, limit).map(row => project(row))
   }
   _event(action, transition, { text = '', metadata = {}, at = this._now() } = {}) {
@@ -94,14 +125,32 @@ export class NativeOutbox {
         return { action: this.get(id), duplicate: true }
       }
       if (validateNew) validateNew()
-      const at = this._now(), authorized = input.approval === 'authorized', authorization = authorized ? randomUUID() : ''
+      const at = this._now(), authorized = input.approval === 'authorized'
+      const metadata={schema_version:1,attempts:0,network_started:false}
+      const shareParent=input.platform==='qq'&&target.share_intent_id?this.get(target.share_intent_id):null
+      const controlled=input.platform==='qq'&&(Object.hasOwn(target,'channel_workflow')||
+        shareParent?.kind==='bilibili.share'&&shareParent.metadata.workflow_channel_action===true)
+      if(controlled)metadata.workflow_channel_action=true
+      const authorization=authorized?(controlled?this._storeWorkflowApproval(id,input.platform,requestDigest,randomUUID()):randomUUID()):''
+      const status=storedNativeOutboxStatus(authorized?'queued':'draft',metadata)
       this.store.db.prepare(`INSERT INTO actions(id,platform,kind,target_json,body,body_digest,request_digest,approval_token,status,
         source_evidence_id,created_at,updated_at,not_before,metadata_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(id,input.platform,input.kind,encode(target),body,digest(Buffer.from(body,'utf8')),requestDigest,authorization,
-          authorized ? 'queued' : 'draft',input.source_evidence_id ?? null,at,at,input.not_before ?? at,encode({ schema_version: 1, attempts: 0, network_started: false }))
+        .run(id,input.platform,input.kind,encode(target),body,digest(Buffer.from(body,'utf8')),requestDigest,controlled?'':authorization,
+          status,input.source_evidence_id??null,at,at,input.not_before??at,encode(metadata))
       const action = this.get(id)
       this._event(action, 'prepared', { text: body, metadata: { target, approval_required: !authorized } })
       return { action, duplicate: false, ...(authorized ? { authorization } : {}) }
+    })
+  }
+  protectWorkflowDraft(id,{expected_digest}={}){
+    return this.store.transaction(()=>{
+      const old=this.get(id,{internal:true})
+      if(!old||old.request_digest!==expected_digest||old.status!=='draft'||old.approval_token||old.metadata.network_started!==false)
+        throw new Error('只能对尚未批准发送的原工作流草稿设置保护')
+      const metadata={...old.metadata,workflow_channel_action:true}
+      const status=storedNativeOutboxStatus('draft',metadata)
+      this.store.db.prepare("UPDATE actions SET status=?,approval_token='',metadata_json=? WHERE id=?").run(status,encode(metadata),id)
+      return this.get(id)
     })
   }
   approve(id, { expected_digest } = {}) {
@@ -110,8 +159,12 @@ export class NativeOutbox {
       if (!old || old.request_digest !== expected_digest) throw new Error('草稿不存在或内容与批准时不一致')
       if (old.status === 'queued') return { action: this.get(id), authorization: old.approval_token, duplicate: true }
       if (old.status !== 'draft') throw new Error('当前动作不能重新批准或重复发送')
-      const token = randomUUID(), at = this._now()
-      this.store.db.prepare("UPDATE actions SET status='queued',approval_token=?,updated_at=? WHERE id=?").run(token,at,id)
+      const at = this._now()
+      const metadata={...old.metadata},controlled=metadata.workflow_channel_action===true
+      const token=controlled?this._storeWorkflowApproval(id,old.platform,old.request_digest,randomUUID()):randomUUID()
+      const status=storedNativeOutboxStatus('queued',metadata)
+      this.store.db.prepare('UPDATE actions SET status=?,approval_token=?,updated_at=?,metadata_json=? WHERE id=?')
+        .run(status,controlled?'':token,at,encode(metadata),id)
       const action = this.get(id); this._event(action, 'approved', { at })
       return { action, authorization: token, duplicate: false }
     })
@@ -124,7 +177,8 @@ export class NativeOutbox {
       if (old.status === 'confirmed') return { allowed: false, status: 'confirmed', action: this.get(id), duplicate: true }
       if (old.status !== 'queued' || old.not_before > at) return { allowed: false, status: old.status, action: this.get(id) }
       const token = randomUUID(), metadata = { ...old.metadata, attempts: old.metadata.attempts + 1, lease_token: token, lease_until: at + lease_ms, network_started: false,...nativeProcessLeaseOwner(this.store) }
-      this.store.db.prepare("UPDATE actions SET status='leased',updated_at=?,metadata_json=? WHERE id=?").run(at,encode(metadata),id)
+      const status=storedNativeOutboxStatus('leased',metadata)
+      this.store.db.prepare('UPDATE actions SET status=?,updated_at=?,metadata_json=? WHERE id=?').run(status,at,encode(metadata),id)
       const action = this.get(id); this._event(action, 'leased:' + token, { at })
       return { allowed: true, lease_token: token, action }
     })
@@ -163,10 +217,20 @@ export class NativeOutbox {
       const metadata = { ...old.metadata, last_detail: detail, lease_token: '', lease_until: 0,
         confirmed_rejection: rejected }
       this.store.db.prepare('UPDATE actions SET status=?,receipt_json=?,metadata_json=?,updated_at=?,submitted_at=?,confirmed_at=? WHERE id=?')
-        .run(status,encode(receipt),encode(metadata),at,outcome === 'confirmed' ? at : old.submitted_at,outcome === 'confirmed' ? at : old.confirmed_at,id)
+        .run(storedNativeOutboxStatus(status,metadata),encode(receipt),encode(metadata),at,outcome === 'confirmed' ? at : old.submitted_at,outcome === 'confirmed' ? at : old.confirmed_at,id)
       const action = this.get(id)
       this._event(action, outcome + ':' + lease_token, { text: detail, metadata: { server_id: receipt.server_id || '', network_started: old.metadata.network_started }, at })
       return action
+    })
+  }
+  defer(id,{expected_digest,not_before,detail}={}){
+    if(!Number.isSafeInteger(not_before)||not_before<0)throw new Error('动作执行时间无效')
+    return this.store.transaction(()=>{
+      const old=this.get(id,{internal:true})
+      if(!old||old.status!=='queued'||old.request_digest!==expected_digest)return false
+      const metadata={...old.metadata,...(detail===undefined?{}:{last_detail:detail})}
+      this.store.db.prepare('UPDATE actions SET not_before=?,metadata_json=? WHERE id=?').run(not_before,encode(metadata),id)
+      return true
     })
   }
   /** Owner-only confirmation of one unknown public draft after the provider's
@@ -190,9 +254,10 @@ export class NativeOutbox {
       const action=this.get(id);this._event(action,'reconciled:'+proof.server_id,{text:detail,metadata:{server_id:proof.server_id,network_replayed:false},at});return action
     })
   }
-  expire() {
+  expire({platform}={}) {
+    if(platform!==undefined&&!['qq','tieba','bilibili'].includes(platform))throw new Error('动作平台无效')
     return this.store.transaction(() => {
-      const at = this._now(), rows = this.store.db.prepare(SELECT + " WHERE status IN ('leased','submitting')").all()
+      const at = this._now(), rows = this.store.db.prepare(SELECT + " WHERE status IN ('leased','submitting') AND (? IS NULL OR platform=?)").all(platform??null,platform??null)
       const expired = []
       for (const raw of rows) {
         const row = project(raw, true)

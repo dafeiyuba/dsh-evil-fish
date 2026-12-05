@@ -52,6 +52,10 @@ export function registerNativeReadSource(value,body){
   return value
 }
 
+export function extendNativeReadSource(value, fields){
+  return registerNativeReadSource({...value,...fields},sourceFor(value))
+}
+
 function encodeRow(raw,record){
   if(!isPlainObject(raw)||RESERVED.some(key=>own(raw,key)))return null
   const attr=raw.attribution

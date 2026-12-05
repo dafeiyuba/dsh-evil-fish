@@ -1,0 +1,180 @@
+.oj3[data-appearance="neumorphic"] {
+  --oj-bg: #e7ecf2;
+  --oj-border: #b3bfce;
+  --oj-muted: #526075;
+  --oj-brand: #3653bf;
+  --oj-neu-text: #273142;
+  --oj-neu-highlight: #f8fbff;
+  --oj-neu-shadow: #aab4c2;
+  --oj-neu-well: #e3e9f0;
+  --oj-neu-edge: #738298;
+  --oj-neu-accent: #5576ff;
+  --oj-neu-primary: #4161db;
+  --oj-neu-rise: 8px 9px 19px rgb(137 150 169 / 42%), -8px -8px 19px var(--oj-neu-highlight);
+  --oj-neu-lift: 4px 5px 9px rgb(145 157 176 / 47%), -4px -4px 10px var(--oj-neu-highlight);
+  --oj-neu-recess: inset 4px 4px 9px rgb(160 173 191 / 56%), inset -4px -4px 9px var(--oj-neu-highlight);
+  color-scheme: light;
+  color: var(--oj-neu-text);
+  padding: clamp(16px, 3.2vw, 32px);
+  border: 1px solid var(--oj-neu-highlight);
+  border-radius: 25px;
+  background-color: var(--oj-bg);
+  background-image: radial-gradient(ellipse at 18% -16%, #f2f5f9, transparent 62%);
+}
+
+.oj3[data-appearance="neumorphic"] .oj3-head {
+  min-height: 78px;
+  padding: 6px 3px 13px;
+  margin-bottom: 18px;
+}
+
+.oj3[data-appearance="neumorphic"] .oj3-head .oj3-identity {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.oj3[data-appearance="neumorphic"] .oj3-head .oj3-identity::before {
+  content: '';
+  width: 49px;
+  height: 49px;
+  flex: 0 0 49px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, var(--oj-neu-accent) 0 4px, transparent 5px),
+    linear-gradient(150deg, var(--oj-neu-highlight), var(--oj-bg) 65%);
+  box-shadow: var(--oj-neu-rise), inset 1px 1px 3px #fff;
+}
+
+.oj3[data-appearance="neumorphic"] .oj3-head h2 {
+  font-size: clamp(23px, 3.5vw, 35px);
+  font-weight: 750;
+  letter-spacing: .025em;
+}
+
+.oj3[data-appearance="neumorphic"] .oj3-nav {
+  padding: 8px;
+  gap: 9px;
+  margin-bottom: 21px;
+  border: 0;
+  border-radius: 19px;
+  background: var(--oj-neu-well);
+  box-shadow: var(--oj-neu-recess);
+}
+
+.oj3[data-appearance="neumorphic"] :is(.oj3-card, .oj3-learning-card, .oj3-gallery-item) {
+  background: var(--oj-bg);
+  border: 1px solid rgb(248 251 255 / 67%);
+  border-radius: 20px;
+  box-shadow: var(--oj-neu-rise);
+}
+
+.oj3[data-appearance="neumorphic"] .oj3-card { margin-bottom: 22px; padding: 22px; }
+.oj3[data-appearance="neumorphic"] .oj3-card > h3 { font-size: 19px; font-weight: 700; }
+.oj3[data-appearance="neumorphic"] .oj3-card:has(.oj3-setting-help-button[aria-expanded="true"]) { position: relative; z-index: 1; }
+
+.oj3[data-appearance="neumorphic"] .oj3-activity-day .oj3-task-card {
+  padding: 12px 2px;
+  margin: 0;
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--oj-border);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.oj3[data-appearance="neumorphic"] :is(.oj3-tab, .oj3-subtab, .oj3-btn, .oj3-setting-help-button) {
+  color: var(--oj-neu-text);
+  background: var(--oj-bg);
+  border: 1px solid rgb(248 251 255 / 68%);
+  box-shadow: var(--oj-neu-lift);
+  font-weight: 620;
+}
+
+.oj3[data-appearance="neumorphic"] :is(.oj3-tab, .oj3-subtab, .oj3-btn) { border-radius: 999px; }
+.oj3[data-appearance="neumorphic"] :is(.oj3-tab, .oj3-subtab, .oj3-btn):hover:not(:disabled) { background: #edf1f7; }
+.oj3[data-appearance="neumorphic"] :is(.oj3-tab, .oj3-subtab, .oj3-btn):active:not(:disabled) { box-shadow: var(--oj-neu-recess); }
+
+.oj3[data-appearance="neumorphic"] :is(.oj3-tab[aria-selected="true"], .oj3-subtab[aria-selected="true"], .oj3-btn[aria-pressed="true"]) {
+  color: var(--oj-brand);
+  background: var(--oj-neu-well);
+  border-color: var(--oj-neu-accent);
+  box-shadow: var(--oj-neu-recess);
+  font-weight: 750;
+}
+
+.oj3[data-appearance="neumorphic"] .oj3-primary,
+.oj3[data-appearance="neumorphic"] .oj3-primary:hover:not(:disabled) {
+  color: #fff;
+  background: var(--oj-neu-primary);
+  border-color: var(--oj-neu-primary);
+  box-shadow: 3px 5px 9px rgb(65 97 219 / 32%), inset 0 1px 0 rgb(255 255 255 / 30%);
+}
+
+.oj3[data-appearance="neumorphic"] .oj3-field {
+  border: 1px solid var(--oj-neu-edge);
+  border-radius: 13px;
+  background: var(--oj-neu-well);
+  box-shadow: var(--oj-neu-recess);
+}
+
+.oj3[data-appearance="neumorphic"] .oj3-field::placeholder { color: var(--oj-muted); opacity: 1; }
+.oj3[data-appearance="neumorphic"] .oj3-statgrid { gap: 13px; margin-block: 14px; }
+.oj3[data-appearance="neumorphic"] .oj3-stat {
+  background: var(--oj-bg);
+  border-radius: 14px;
+  box-shadow: var(--oj-neu-lift);
+}
+
+.oj3[data-appearance="neumorphic"] .oj3-stat .oj3-value { color: var(--oj-brand); font-weight: 750; }
+.oj3[data-appearance="neumorphic"] :is(.oj3-note, .oj3-task-result, .oj3-recent-source, .oj3-gallery-image) {
+  background: var(--oj-neu-well);
+  border-color: var(--oj-border);
+  border-radius: 12px;
+}
+
+.oj3[data-appearance="neumorphic"] :is(.oj3-setting-help-text, .oj3-gallery-preview) { color: var(--oj-neu-text); background: var(--oj-bg); }
+.oj3[data-appearance="neumorphic"] .oj3-badge { background: #dbe3f0; }
+.oj3[data-appearance="neumorphic"] :is(.oj3-success, .oj3-learning-card .oj3-learning-status[data-status="active"]) { color: #275e50; }
+.oj3[data-appearance="neumorphic"] .oj3-activity-state[data-tone="success"] { color: #275e50; background: #d8e9e5; }
+.oj3[data-appearance="neumorphic"] .oj3-activity-state[data-tone="warning"] { color: #745017; background: #eee5d3; }
+.oj3[data-appearance="neumorphic"] .oj3-error { color: #8e344b; background: #f3e0e8; border-color: currentColor; }
+.oj3[data-appearance="neumorphic"] .oj3-dot { width: 10px; height: 10px; box-shadow: 1px 2px 4px var(--oj-neu-shadow), -1px -1px 3px var(--oj-neu-highlight); }
+.oj3[data-appearance="neumorphic"] .oj3-dot-ready { background: #2f6e5b; }
+.oj3[data-appearance="neumorphic"] .oj3-dot-attention { background: #865f27; }
+.oj3[data-appearance="neumorphic"] .oj3-progress { background: var(--oj-neu-well); box-shadow: var(--oj-neu-recess); }
+.oj3[data-appearance="neumorphic"] .oj3-progress > span { background: var(--oj-neu-accent); }
+
+.oj3[data-appearance="neumorphic"] :is(button, input, textarea, select, summary, a):focus-visible {
+  outline: 2px solid var(--oj-brand);
+  outline-offset: 3px;
+}
+
+@container companion-panel (max-width: 440px) {
+  .oj3[data-appearance="neumorphic"] .oj3-head { min-height: 0; }
+  .oj3[data-appearance="neumorphic"] .oj3-head .oj3-identity { gap: 11px; }
+  .oj3[data-appearance="neumorphic"] .oj3-head .oj3-identity::before { width: 34px; height: 34px; flex-basis: 34px; }
+  .oj3[data-appearance="neumorphic"] .oj3-nav { gap: 6px; }
+  .oj3[data-appearance="neumorphic"] .oj3-card { padding: 16px; }
+}
+
+@media (forced-colors: active) {
+  .oj3[data-appearance="neumorphic"],
+  .oj3[data-appearance="neumorphic"] :is(.oj3-head, .oj3-nav, .oj3-card, .oj3-tab, .oj3-subtab, .oj3-btn, .oj3-field, .oj3-stat, .oj3-note) {
+    color: CanvasText;
+    background: Canvas;
+    border-color: CanvasText;
+    box-shadow: none;
+  }
+
+  .oj3[data-appearance="neumorphic"] .oj3-head .oj3-identity::before { display: none; }
+
+  .oj3[data-appearance="neumorphic"] :is(.oj3-tab[aria-selected="true"], .oj3-subtab[aria-selected="true"], .oj3-btn[aria-pressed="true"], .oj3-primary) {
+    color: HighlightText;
+    background: Highlight;
+    border-color: Highlight;
+    box-shadow: none;
+  }
+
+  .oj3[data-appearance="neumorphic"] :is(button, input, textarea, select, summary, a):focus-visible { outline-color: Highlight; }
+}

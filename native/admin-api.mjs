@@ -1,16 +1,19 @@
 import {inspectTiebaBlacklist} from './tieba-blacklist.mjs'
 import {nativeOwnerDailyReport} from './owner-reports.mjs'
 import { NativeStore } from './store.mjs'
-import {ownerActivityReports} from './activity-report.mjs'
+import {ownerActivityReports,ownerActivitySummary} from './activity-report.mjs'
 import { NativeProfileService } from './profile-service.mjs'
 import { NativeMemory } from './memory.mjs'
 import { NativeDiary } from './diary.mjs'
 import { isPlainObject, validateJson } from './contracts.mjs'
-import {NativeUpdateChecker} from './update-check.mjs'
+import {NativeUpdateChecker,NativeUpdateInstaller} from './update-check.mjs'
 import {canonicalBar} from './tieba-atmosphere.mjs'
+import {NativeChannelModules,nativeModuleActivationEnabled,nativeModuleEnabled,tiebaModerationModuleId} from './channel-modules.mjs'
 
 export const NATIVE_ADMIN_BASE='/api/companion/v3'
 const PLATFORMS=['qq','bilibili','tieba']
+const WORKFLOW_CONTROL_KEYS=['enabled',...PLATFORMS,'activity','origin_reminder']
+const WORKFLOW_TRACE_PLATFORMS=[...PLATFORMS,'harness']
 const EDITABLE_DOCUMENTS=new Set(['settings','activity','mood','hormone','speech','learning','learning-loop','qq','tieba','bilibili','bilibili-inbox'])
 const PRIVATE_FIELD=/^(?:access_token|refresh_token|api_key|app_secret|password|credentials?|credential_ref|cookies?|csrf|bili_jct|sessdata|buvid\d*|bduss|stoken)$/i
 const clone=value=>structuredClone(value)
@@ -79,11 +82,41 @@ async function snapshotPart(load,fallback){
   }catch{return fallback}finally{clearTimeout(timer)}
 }
 
+function moduleCatalog(settings,workflowStatus,managed){
+  const hasSettings=typeof settings?.enabled==='boolean'
+  const globallyEnabled=settings?.enabled!==false
+  const builtIn=(id,title,status,description,section)=>({id,title,kind:'built_in',status,description,...(section?{section}:{})})
+  const status=enabled=>typeof enabled!=='boolean'?'unavailable':enabled&&globallyEnabled?'enabled':'disabled'
+  return [
+    builtIn('core','欧鲸鲸核心',status(settings?.enabled),'提供大肥鱼的会话、身份和运行状态。','overview/status'),
+    builtIn('workflow','任务流程',workflowStatus,'管理本机任务、约定提醒、工具与原任务续接。'),
+    builtIn('memory','共享记忆',status(hasSettings?settings.memory?.enabled!==false:undefined),'跨会话使用已保存的经历、熟人和学习记录。','memory/settings'),
+    builtIn('diary','日记',status(hasSettings?true:undefined),'查看大肥鱼的公开日记和私密日记。','memory/diary'),
+    ...managed,
+  ]
+}
+
 export function createNativeAdminApi({store,profiles=new NativeProfileService({store}),memory=new NativeMemory(store),diary=new NativeDiary({store}),activity,hormone,learning_loop,reply_learning,consolidate_learning,tieba_atmosphere,persona_export,tieba_diagnostics,reconcile_publication,dialogue_style_preview,expression_library,tieba_moderation,assert_tieba_mutable,review_tieba_blacklist,
-  platforms={},people,people_detail,people_source,people_summarize,people_summary_enabled=()=>true,affinities,portability,school,model_default,connection,on_change,updates=new NativeUpdateChecker()}={}){
+  platforms={},people,people_detail,people_source,people_summarize,people_summary_enabled=()=>true,affinities,portability,school,model_default,connection,on_change,updates=new NativeUpdateChecker(),workflow_module_status=()=> 'unavailable',
+  workflow_control_status,configure_workflow_control,workflow_trace,workflow_tools,update_manager,update_archive_root,update_writable=()=>true,module_controls_writable=()=>true}={}){
   if(!(store instanceof NativeStore))throw new Error('新版设置必须使用NativeStore')
-  const ownerActivity=async()=>ownerActivityReports(store,activity?.status?await activity.status():{tasks:[],blocks:[],available:false},{reply_learning})
-  const snapshot=async()=>{
+  const moduleControls=new NativeChannelModules({store,writable:module_controls_writable})
+  const moderationActive=()=>!!tieba_moderation&&nativeModuleEnabled(store,tiebaModerationModuleId)
+  const requireModeration=()=>{
+    if(!moderationActive())throw unavailable('请先在模块管理中安装并启用贴吧及贴吧-吧务管理')
+  }
+  const installer=typeof update_manager==='function'&&typeof update_archive_root==='string'
+    ?new NativeUpdateInstaller({checker:updates,manager:update_manager,archive_root:update_archive_root}):null
+  const localConnection=()=>typeof connection==='function'?connection():connection
+  const updateAllowed=()=>!!installer&&!store.readOnly&&update_writable()&&typeof localConnection()?.admit==='function'
+  const installationStatus=refresh=>updateAllowed()?installer.status({refresh}):{
+    status:'unavailable',current_version:updates.status().current_version,message:'当前 DSH 未开放本机原位升级入口',
+  }
+  const activityStatus=async()=>activity?.status?await activity.status():{tasks:[],blocks:[],available:false}
+  const ownerActivity=async()=>ownerActivityReports(store,await activityStatus(),{reply_learning})
+  const compactActivity=async()=>ownerActivitySummary(await activityStatus())
+  const loadModuleCatalog=()=>moduleCatalog(store.getDocument('settings')?.value,workflow_module_status(),moduleControls.list())
+  const snapshot=async({compact=false}={})=>{
     const documents={}
     for(const id of EDITABLE_DOCUMENTS){const row=store.getDocument(id);if(row)documents[id]=publicDocument(row)}
     const persona={}
@@ -93,19 +126,54 @@ export function createNativeAdminApi({store,profiles=new NativeProfileService({s
       const status=service?.status?await snapshotPart(()=>service.status(),{status:'error',reason:'平台状态读取未完成，请稍后刷新'}):{status:'unavailable',message:'平台服务尚未就绪'}
       return [platform,status]
     })
-    const [platformsReady,tasks]=await Promise.all([Promise.all(platformReads),snapshotPart(ownerActivity,{tasks:[],blocks:[],available:false})])
+    const [platformsReady,tasks,modules,installation,workflowControl,workflowTools]=await Promise.all([
+      Promise.all(platformReads),snapshotPart(compact?compactActivity:ownerActivity,{tasks:[],blocks:[],available:false}),
+      loadModuleCatalog(),compact?null:installationStatus(false),
+      typeof workflow_control_status==='function'?snapshotPart(workflow_control_status,null):null,
+      typeof workflow_tools==='function'?snapshotPart(workflow_tools,null):null,
+    ])
     const platformStatus=Object.fromEntries(platformsReady)
     const budget=tasks.budget??null,mood=store.getDocument('mood')?.value.state??null
     let hormoneStatus=null
     try{if(typeof hormone?.status==='function')hormoneStatus=hormone.status()}catch{hormoneStatus={available:false}}
-    return {ok:true,version:3,schema_version:3,documents,profiles:persona,updates:updates.status(),overview:{budget,mood,hormone:hormoneStatus,money_budget:tasks.money_budget??null,platforms:platformStatus},activity:tasks,
-      capabilities:{documents:!store.readOnly,profiles:!store.readOnly,qq_main_persona:!store.readOnly&&typeof profiles.setQQMainFollow==='function',rounds:{bilibili:!!activity?.runOneRound&&!store.readOnly,tieba:!!activity?.runOneRound&&!store.readOnly},
-        reply_learning:!!reply_learning&&!store.readOnly,dialogue_style_preview:typeof dialogue_style_preview==='function'&&!store.readOnly,
-        memory:true,diary:true,update_check:true,persona_export:!!persona_export,tieba_diagnostics:!!tieba_diagnostics,daily_report:true,people:typeof people==='function',people_detail:typeof people_detail==='function',people_source:typeof people_source==='function',people_summary:typeof people_summarize==='function'&&!store.readOnly&&people_summary_enabled()===true,portability:!!portability,learning:{items:typeof learning_loop?.list==='function',manage:typeof learning_loop?.manage==='function'&&!store.readOnly,consolidate:typeof consolidate_learning==='function'&&!store.readOnly},
+    return {ok:true,version:3,schema_version:3,documents,profiles:persona,updates:{...updates.status(),installation},overview:{budget,mood,hormone:hormoneStatus,money_budget:tasks.money_budget??null,platforms:platformStatus},activity:tasks,modules,
+      ...(compact?{activity_details:false}:{}),
+      ...(workflowControl?{workflow_control:store.readOnly?{...workflowControl,editable:false}:workflowControl}:{}),
+      ...(Array.isArray(workflowTools)?{workflow_tools:workflowTools}:{}),
+      capabilities:{documents:!store.readOnly,profiles:!store.readOnly,qq_main_persona:!store.readOnly&&typeof profiles.setQQMainFollow==='function',
+        rounds:Object.fromEntries(['bilibili','tieba'].map(platform=>[platform,!!activity?.runOneRound&&!store.readOnly&&activity?.canRunRound?.(platform)!==false])),
+        reply_learning:!!reply_learning&&!store.readOnly,dialogue_style_preview:typeof dialogue_style_preview==='function'&&!store.readOnly,workflow_trace:typeof workflow_trace==='function',
+        memory:true,diary:true,update_check:true,update_install:compact?updateAllowed():installation.status!=='unavailable',persona_export:!!persona_export,tieba_diagnostics:!!tieba_diagnostics,daily_report:true,people:typeof people==='function',people_detail:typeof people_detail==='function',people_source:typeof people_source==='function',people_summary:typeof people_summarize==='function'&&!store.readOnly&&people_summary_enabled()===true,portability:!!portability,learning:{items:typeof learning_loop?.list==='function',manage:typeof learning_loop?.manage==='function'&&!store.readOnly,consolidate:typeof consolidate_learning==='function'&&!store.readOnly},
         authentication:Object.fromEntries(PLATFORMS.map(p=>[p,!!platforms[p]?.login&&!store.readOnly])),platform_actions:{bilibili:{check_inbox:!!platforms.bilibili?.checkInbox&&!store.readOnly,reconcile_today:!!platforms.bilibili?.reconcileToday&&!store.readOnly},tieba:{atmosphere:typeof tieba_atmosphere?.list==='function',check_inbox:!!platforms.tieba?.checkInbox&&!store.readOnly,inspect_page:!!platforms.tieba?.inspectPage&&!store.readOnly,check_private:!!platforms.tieba?.checkPrivate&&!store.readOnly}}}}
   }
   const handlers=new Map(),route=(method,path,handler)=>handlers.set(method+' '+NATIVE_ADMIN_BASE+path,handler)
-  route('GET','/snapshot',()=>snapshot())
+  route('GET','/snapshot',(_req,url)=>snapshot({compact:url.searchParams.get('compact')==='1'}))
+  route('POST','/modules',async(req,url)=>{
+    if(url.search)throw new Error('模块操作请通过请求内容提交')
+    const body=await readBody(req);allowedKeys(body,['id','operation','expected_revision'])
+    const result=moduleControls.change(body)
+    if(result.changed)await on_change?.({module_id:body.id,document_id:result.document_id,operation:body.operation})
+    return {ok:true,modules:loadModuleCatalog()}
+  })
+  route('POST','/workflow-controls',async(req,url)=>{
+    if(url.search)throw new Error('工作流开关请通过请求内容提交')
+    const body=await readBody(req);allowedKeys(body,['expected_revision','key','enabled']);revision(body.expected_revision)
+    if(!WORKFLOW_CONTROL_KEYS.includes(body.key)||typeof body.enabled!=='boolean'||body.key==='origin_reminder'&&body.enabled)throw new Error('工作流开关参数无效')
+    if(typeof configure_workflow_control!=='function')throw unavailable('工作流设置尚未就绪')
+    return {ok:true,workflow_control:await configure_workflow_control(body)}
+  })
+  route('GET','/workflow-trace',async(_req,url)=>{
+    const query=Object.fromEntries(url.searchParams)
+    allowedKeys(query,['platform','limit','cursor'])
+    if(url.searchParams.size!==Object.keys(query).length)throw new Error('任务追踪查询含重复字段')
+    const {platform,limit:rawLimit='20',cursor}=query,limit=Number(rawLimit)
+    if(platform!==undefined&&!WORKFLOW_TRACE_PLATFORMS.includes(platform))throw new Error('任务追踪平台无效')
+    if(!/^[1-9]\d?$/.test(rawLimit)||limit>50)throw new Error('任务追踪每页须为 1 至 50 条')
+    if(cursor!==undefined&&!/^event:[a-f0-9]{64}$/.test(cursor))throw new Error('任务追踪游标无效')
+    if(typeof workflow_trace!=='function')throw unavailable('任务追踪尚未就绪')
+    const {items,next_cursor=null}=await workflow_trace({platform,limit,cursor})
+    return {ok:true,items,next_cursor}
+  })
   route('GET','/media/gallery',(_req,url)=>{
     const query=Object.fromEntries(url.searchParams)
     allowedKeys(query,['limit','cursor','kind','page'])
@@ -135,6 +203,15 @@ export function createNativeAdminApi({store,profiles=new NativeProfileService({s
     return {ok:true,...model_default.status()}
   })
   route('POST','/updates/check',async(req)=>{const body=await readBody(req);allowedKeys(body,[]);return {ok:true,...await updates.check()}})
+  route('GET','/updates/install',async()=>({ok:true,...await installationStatus(true)}))
+  route('POST','/updates/install',async req=>{
+    let owner=false
+    try{owner=localConnection()?.admit?.(req)?.peer?.principal?.kind==='owner'}catch{}
+    if(!owner)throw Object.assign(new Error('版本安装需要 DSH 本机主人授权'),{httpStatus:403})
+    if(!updateAllowed())return {ok:true,...await installationStatus(true)}
+    const body=await readBody(req);allowedKeys(body,['expected_version'])
+    return {ok:true,...await installer.install(body.expected_version)}
+  })
   route('POST','/persona/export',async req=>{const body=await readBody(req);allowedKeys(body,['kind','platform','version_id','bar','format']);if(!persona_export)throw unavailable('导出尚未就绪');return {ok:true,...persona_export.export(body,ownerContext)}})
   route('POST','/persona/dialogue-style-preview',async req=>{
     const body=await readBody(req);allowedKeys(body,['text','mode','sample_count'])
@@ -160,54 +237,61 @@ export function createNativeAdminApi({store,profiles=new NativeProfileService({s
     }
     return {ok:true,...inspectTiebaBlacklist(store)}
   })
-  route('GET','/tieba/moderation',()=>({ok:true,...(tieba_moderation?.list()??{available:false,operations:[],actions:[]})}))
+  route('GET','/tieba/moderation',(_req,url)=>{
+    const query=Object.fromEntries(url.searchParams);allowedKeys(query,['view'])
+    if(query.view===undefined)throw Object.assign(new Error('吧务设置已移至「欧鲸鲸 → 平台 → 贴吧 → 贴吧-吧务管理」'),{httpStatus:409})
+    if(query.view!=='platform')throw Error('未知的贴吧吧务设置入口')
+    return {ok:true,...(moderationActive()?tieba_moderation.list():{available:false,operations:[],actions:[]})}
+  })
   route('POST','/tieba/moderation/forums',async req=>{
-    if(!tieba_moderation)throw unavailable('贴吧吧务附属插件尚未就绪')
     const input=await readBody(req);allowedKeys(input,['refresh'])
     if(input.refresh!==undefined&&typeof input.refresh!=='boolean')throw Error('刷新参数无效')
+    requireModeration()
     return {ok:true,...tieba_moderation.discoverForums(input)}
   })
   route('POST','/tieba/moderation/mode',async req=>{
-    if(!tieba_moderation)throw unavailable('贴吧吧务附属插件尚未就绪')
     const input=await readBody(req);allowedKeys(input,['mode'])
+    requireModeration()
     tieba_moderation.setMode(input.mode)
     return {ok:true,mode:tieba_moderation.mode()}
   })
   route('GET','/tieba/moderation/rules',(_req,url)=>{
     const query=Object.fromEntries(url.searchParams);allowedKeys(query,['bar']);if(!query.bar)throw Error('请填写吧名')
-    return {ok:true,document:tieba_moderation?.rules(query.bar)??null}
+    return {ok:true,document:moderationActive()?tieba_moderation.rules(query.bar):null}
   })
   route('POST','/tieba/moderation/rules',async req=>{
-    if(!tieba_moderation)throw unavailable('贴吧吧务附属插件尚未就绪')
     const input=await readBody(req)
     if(input.operation==='fetch'){
-      allowedKeys(input,['operation','bar','thread_id']);return {ok:true,...await tieba_moderation.fetchRules(input)}
+      allowedKeys(input,['operation','bar','thread_id']);requireModeration();return {ok:true,...await tieba_moderation.fetchRules(input)}
     }
     allowedKeys(input,['operation','bar','text','thread_id','expected_revision']);revision(input.expected_revision)
     if(input.operation!=='save')throw Error('请选择读取或保存吧规')
+    requireModeration()
     return {ok:true,document:await tieba_moderation.saveRules(input)}
   })
   route('POST','/tieba/moderation/reject',async req=>{
-    if(!tieba_moderation)throw unavailable('贴吧吧务附属插件尚未就绪')
     const input=await readBody(req);allowedKeys(input,['id','expected_revision']);revision(input.expected_revision)
+    requireModeration()
     return {ok:true,action:tieba_moderation.reject(input)}
   })
   route('POST','/tieba/moderation/preview',async req=>{
-    if(!tieba_moderation)throw unavailable('贴吧吧务附属插件尚未就绪')
     const input=await readBody(req)
     allowedKeys(input,['operation','bar','thread_id','post_id','sub_reply_id','user_uid','portrait','days','reason','page','from_tab_id','to_tab_id'])
+    requireModeration()
     return {ok:true,action:await tieba_moderation.preview(input)}
   })
   route('POST','/tieba/moderation/execute',async req=>{
-    if(!tieba_moderation)throw unavailable('贴吧吧务附属插件尚未就绪')
     const input=await readBody(req);allowedKeys(input,['id','expected_revision','confirmed']);revision(input.expected_revision)
     if(input.confirmed!==true)throw Error('请核对预览后确认执行')
+    requireModeration()
     return {ok:true,action:await tieba_moderation.execute(input)}
   })
   route('POST','/tieba/reconcile-publication',async req=>{const body=await readBody(req);allowedKeys(body,['action_id','post_id']);if(!reconcile_publication)throw unavailable('核验发表尚未就绪');return {ok:true,...await reconcile_publication(body,ownerContext)}})
   route('POST','/tieba/diagnostics',async req=>{const body=await readBody(req);allowedKeys(body,[]);if(!tieba_diagnostics)throw unavailable('自检尚未就绪');return {ok:true,...await tieba_diagnostics.check({},ownerContext)}})
   route('POST','/activity/report',async req=>{const body=await readBody(req);allowedKeys(body,['date','platform']);return {ok:true,...nativeOwnerDailyReport(store,body,ownerContext)}})
-  route('GET','/activity',async()=>({ok:true,...await ownerActivity()}))
+  route('GET','/activity',async(_req,url)=>url.searchParams.get('compact')==='1'
+    ?{ok:true,activity_details:false,...await compactActivity()}
+    :{ok:true,...await ownerActivity()})
   route('POST','/profiles/qq/follow-main',async req=>{
     if(store.readOnly||typeof profiles.setQQMainFollow!=='function')throw unavailable('QQ 人设切换暂不可用')
     const result=profiles.setQQMainFollow(await readBody(req),ownerContext)
@@ -226,6 +310,8 @@ export function createNativeAdminApi({store,profiles=new NativeProfileService({s
     const body=await readBody(req);allowedKeys(body,['expected_revision','patch']);revision(body.expected_revision)
     const old=store.getDocument(id);if(!old)throw new Error('该项设置尚未初始化')
     if(!isPlainObject(body.patch)||!Object.keys(body.patch).length)throw new Error('没有需要保存的改动')
+    if(old.type==='platform_settings'&&body.patch.enabled===true&&!nativeModuleActivationEnabled(store,old.value.platform))
+      throw new Error('请先在模块管理中安装并启用此平台')
     // Identities, account bindings and physical resources have dedicated flows.
     const protectedFields=['account_entity_id','owner_entity_id','self_profile_id','default_persona_id','platform_document_ids',
       'activity_document_id','mood_document_id','speech_document_id','learning_document_id']

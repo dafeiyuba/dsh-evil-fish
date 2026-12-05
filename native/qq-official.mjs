@@ -54,7 +54,7 @@ export function officialQQAlias(app,kind,value) {
 
 export class NativeQQOfficialTransport {
   #appSecret
-  constructor({store,app_id,app_secret,now=Date.now,bot,log}) {
+  constructor({store,app_id,app_secret,now=Date.now,bot,log,enabled=()=>true}) {
     if(!appId(app_id)||typeof app_secret!=='string'||!app_secret)throw new Error('官方QQ机器人凭据无效')
     this.store=store
     this.appId=app_id
@@ -63,6 +63,7 @@ export class NativeQQOfficialTransport {
     this.now=now
     this.bot=bot
     this.log=log
+    this.enabled=enabled
     this.connected=false
     this.inbound=new AsyncLocalStorage()
   }
@@ -71,6 +72,7 @@ export class NativeQQOfficialTransport {
       const {QQBot}=await import('@tencent-connect/qqbot-nodejs')
       this.bot=new QQBot({appId:this.appId,appSecret:this.#appSecret})
     }
+    if(!this.enabled())return
     this.abort=new AbortController()
     const signal=this.abort.signal
     const ready=data=>{
@@ -78,14 +80,14 @@ export class NativeQQOfficialTransport {
         this.botPlatformId=remoteId(data.user.id)?data.user.id:''
         this.botDisplayName=typeof data.user.username==='string'?data.user.username.trim().slice(0,80):''
       }
-      if(signal.aborted||this.connected)return
+      if(signal.aborted||!this.enabled()||this.connected)return
       this.connected=true
       this.onStatus?.(true)
     }
     this.bot.on('ready',ready)
     this.bot.on('resumed',ready)
     this.bot.on('disconnected',()=>{
-      if(signal.aborted||!this.connected)return
+      if(signal.aborted||!this.enabled()||!this.connected)return
       this.connected=false
       this.onStatus?.(false)
     })
@@ -185,7 +187,7 @@ export class NativeQQOfficialTransport {
       sender:{user_id:user,nickname:typeof msg.author.name==='string'?msg.author.name:user},...(Number.isFinite(at)?{time:Math.floor(at/1000)}:{})}
   }
   async call(action,params,{mark_started}={}) {
-    if(!this.connected)throw new Error('官方QQ机器人尚未连接')
+    if(!this.enabled()||!this.connected)throw new Error('官方QQ机器人尚未连接')
     if(action==='get_login_info')return ok({user_id:this.selfId,nickname:'官方QQ机器人'})
     if(action==='get_msg'){
       const row=this.read(params.message_id)
@@ -218,6 +220,7 @@ export class NativeQQOfficialTransport {
     }
     if(Buffer.byteLength(payload.content)>QQ_OFFICIAL_TEXT_BYTES)throw blocked('官方QQ文字超过单条消息字节上限')
     const token=await this.bot.api.getToken()
+    if(!this.enabled()||!this.connected)throw new Error('官方QQ连接已变化，未开始发送')
     if(upload){
       const file=await this.bot.apiClient.request(token,'POST',path+'/files',upload)
       if(typeof file.file_info!=='string'||!file.file_info)throw blocked('官方QQ未确认媒体上传，未发送')
@@ -232,7 +235,7 @@ export class NativeQQOfficialTransport {
         RETURNING json_extract(value_json,'$.sequence') AS sequence`).get(counter,now,now+TTL)
       Object.assign(payload,{msg_id:msgId,msg_seq:row.sequence})
     }
-    if(!this.connected)throw new Error('官方QQ连接已变化，未开始发送')
+    if(!this.enabled()||!this.connected)throw new Error('官方QQ连接已变化，未开始发送')
     mark_started?.()
     let receipt
     try{
@@ -250,7 +253,7 @@ export class NativeQQOfficialTransport {
 }
 
 export class NativeQQOfficialLogin {
-  constructor({now=Date.now,startQr,verify,save}){Object.assign(this,{now,startQr,verify,save})}
+  constructor({now=Date.now,startQr,verify,save,check=()=>{}}){Object.assign(this,{now,startQr,verify,save,check})}
   cancel(id){
     const current=this.pending
     if(id&&current?.id!==id)return {status:'expired'}
@@ -260,6 +263,7 @@ export class NativeQQOfficialLogin {
     return {status:'cancelled'}
   }
   async start(){
+    this.check()
     this.cancel()
     const current={id:randomUUID(),expires:this.now()+QR_TTL,abort:new AbortController(),status:'waiting',url:null}
     this.pending=current
@@ -268,6 +272,7 @@ export class NativeQQOfficialLogin {
     try{
       const {startQrConnect}=this.startQr?{startQrConnect:this.startQr}:await import('@tencent-connect/qqbot-connector')
       if(this.pending!==current)return {status:'cancelled'}
+      this.check()
       startQrConnect({
         onQrDisplayed:url=>{
           try{
@@ -298,6 +303,7 @@ export class NativeQQOfficialLogin {
     return {status:current.status==='scanned'||current.status==='verifying'?'waiting':current.status,login_id:current.id,...(current.url&&current.status==='waiting'?{qr_url:image??current.url,qr_link:current.url}:{})}
   }
   async poll(id){
+    this.check()
     const current=this.pending
     if(!current||id!==current.id)return {status:'expired'}
     if(this.now()>=current.expires||current.status==='expired'){this.cancel();return {status:'expired'}}
@@ -309,10 +315,12 @@ export class NativeQQOfficialLogin {
       if(this.verify)await this.verify(credential)
       else{
         const {QQBot}=await import('@tencent-connect/qqbot-nodejs')
+        this.check()
         const bot=new QQBot({appId:credential.appId,appSecret:credential.appSecret})
         await bot.messageApi.getGatewayUrl(bot.getCredentials())
       }
       if(this.pending!==current||this.now()>=current.expires)return {status:'expired'}
+      this.check()
       this.save(credential)
       this.cancel()
       return {status:'confirmed',account:{uid:officialQQAlias(credential.appId,'bot',credential.appId),name:'官方QQ机器人'}}
